@@ -6,6 +6,7 @@ import {
 import type { CustomerJourney, CustomerJourneyItem, CjDriver } from "./schema";
 import { cjPhoneIccidLinks, type CjPhoneIccidLink } from "./customerJourneyPhoneLink";
 import type { CjPhoneCommercialSale } from "./customerJourneyPhoneCommercial";
+import { cjCanoneLabel, type CjProductFilters } from "./customerJourneyProductFilters";
 
 // === Logica pura di costruzione righe/colonne degli export Customer Journey ===
 // Estratta da `client/src/lib/customerJourneyExport.ts` (Task #190) per poter
@@ -102,7 +103,7 @@ export interface CjAppliedFilterMetadata {
 
 /** Human-readable, active-only metadata shared by the Schede and diagnostics exports. */
 export function cjAppliedFilterMetadata(
-  filters: CjListFilters,
+  filters: CjListFilters & CjProductFilters,
   dateFrom = "",
   dateTo = "",
 ): CjAppliedFilterMetadata[] {
@@ -129,6 +130,10 @@ export function cjAppliedFilterMetadata(
   add("Ricerca", filters.search);
   add("Inserimento SIM dal", dateFrom);
   add("Inserimento SIM al", dateTo);
+  addMany("Categoria venduta", filters.categorie);
+  addMany("Tipologia venduta", filters.tipologie);
+  addMany("Etichetta venduta", filters.etichette);
+  addMany("Canone offerta", filters.canoni, cjCanoneLabel);
   return metadata;
 }
 

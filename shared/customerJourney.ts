@@ -71,6 +71,7 @@ export interface CjReportRow {
   categoria?: string | null;
   tipologia?: string | null;
   descrizione?: string | null;
+  canone?: string | null;
   journeyId: string;
   customerKey: string;
   customerType: string;

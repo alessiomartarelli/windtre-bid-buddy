@@ -71,6 +71,10 @@ import {
 import { cjAppliedFilterMetadata, journeyGettoneRows } from "@shared/customerJourneyExport";
 import CohortReport from "@/components/customer-journey/CohortReport";
 import SimDiagnostics from "@/components/customer-journey/SimDiagnostics";
+import ProductFilters from "@/components/customer-journey/ProductFilters";
+import {
+  EMPTY_CJ_PRODUCT_FILTERS, cjProductJourneyIds, isCjProductFilterActive, type CjProductFilters,
+} from "@shared/customerJourneyProductFilters";
 
 interface DriverSummary {
   driver: string;
@@ -591,6 +595,7 @@ export default function CustomerJourneyPage() {
   const [stateFilter, setStateFilter] = useState<string>("tutti");
   // Filtro per driver acquistati (solo schede): per pista "any" | "con" | "senza".
   const [driverFilter, setDriverFilter] = useState<CjDriverFilter>(EMPTY_DRIVER_FILTER);
+  const [productFilters, setProductFilters] = useState<CjProductFilters>(EMPTY_CJ_PRODUCT_FILTERS);
   const [reportDim, setReportDim] = useState<ReportDim>("negozio");
   const [pdvAttribution, setPdvAttribution] = useState<"origine" | "destinazione">("origine");
   const [reportTab, setReportTab] = useState<ReportTab>("analisi");
@@ -960,7 +965,12 @@ export default function CustomerJourneyPage() {
   // Tutti/Privati/Business SONO il filtro tipo, quindi i loro contatori devono
   // riflettere il set correntemente filtrato (ricerca/PDV/operatore/stato +
   // data di inserimento), non il totale grezzo.
-  const filteredNoType = useMemo(() => journeys.filter((j) => matchesCjFilters({
+  const productJourneyIds = useMemo(
+    () => cjProductJourneyIds(reportRows, productFilters),
+    [reportRows, productFilters],
+  );
+  const filteredNoType = useMemo(() => journeys.filter((j) =>
+    (productJourneyIds == null || productJourneyIds.has(j.id)) && matchesCjFilters({
     customerType: j.customerType,
     pdvs: j.pdvs ?? [],
     pdvOrigini: j.pdvOrigini ?? [],
@@ -973,7 +983,7 @@ export default function CustomerJourneyPage() {
     && matchesCjDriverFilter(
       (j.drivers ?? []).filter((d) => d.activated).map((d) => d.driver),
       driverFilter,
-    )), [journeys, activeFilters, driverFilter]);
+    )), [journeys, activeFilters, driverFilter, productJourneyIds]);
 
   // Membership is taken from the canonical mobile-driver summary, not from
   // report rows (which may be scoped to another operator).
@@ -1119,7 +1129,7 @@ export default function CustomerJourneyPage() {
     pdvOrigineFilter.length > 0 || pdvDestinazioneFilter.length > 0 ||
     !!ragioneSocialeFilter.trim() ||
     addettoFilter !== "tutti" || stateFilter !== "tutti" || !!search.trim() ||
-    !!dateFrom || !!dateTo || isCjDriverFilterActive(driverFilter);
+    !!dateFrom || !!dateTo || isCjDriverFilterActive(driverFilter) || isCjProductFilterActive(productFilters);
 
   const resetFilters = useCallback(() => {
     setTypeFilter("tutti");
@@ -1133,6 +1143,7 @@ export default function CustomerJourneyPage() {
     setDateFrom("");
     setDateTo("");
     setDriverFilter(EMPTY_DRIVER_FILTER);
+    setProductFilters(EMPTY_CJ_PRODUCT_FILTERS);
   }, []);
 
   const cycleDriverFilter = useCallback((d: CjDriver) => {
@@ -1217,7 +1228,7 @@ export default function CustomerJourneyPage() {
 
   const listFilterLabel = useMemo(() => {
     const parts: string[] = [cjMembership === "active" ? "Schede clienti · Attivi in CJ" : "Schede clienti · Non più qualificati"];
-    parts.push(...cjAppliedFilterMetadata(activeFilters, dateFrom, dateTo)
+    parts.push(...cjAppliedFilterMetadata({ ...activeFilters, ...productFilters }, dateFrom, dateTo)
       .map(({ label, value }) => `${label}: ${value}`));
     const con = CJ_NON_MOBILE_DRIVERS.filter((d) => driverFilter[d] === "con").map((d) => CJ_DRIVER_LABELS[d]);
     const senza = CJ_NON_MOBILE_DRIVERS.filter((d) => driverFilter[d] === "senza").map((d) => CJ_DRIVER_LABELS[d]);
@@ -1225,7 +1236,7 @@ export default function CustomerJourneyPage() {
     if (senza.length) parts.push(`Senza: ${senza.join(", ")}`);
     parts.push(`Ordine: ${SORT_LABELS[sortKey]} ${sortDir === "asc" ? "↑" : "↓"}`);
     return parts.join(" · ");
-  }, [cjMembership, activeFilters, dateFrom, dateTo, driverFilter, sortKey, sortDir]);
+  }, [cjMembership, activeFilters, productFilters, dateFrom, dateTo, driverFilter, sortKey, sortDir]);
 
   const handleExportListPdf = useCallback(async () => {
     setListPdfPending(true);
@@ -1626,6 +1637,16 @@ export default function CustomerJourneyPage() {
                   </div>
                 )}
               </div>
+            )}
+
+            {view === "schede" && (
+              <ProductFilters
+                rows={reportRows}
+                filters={productFilters}
+                onChange={setProductFilters}
+                loading={reportQuery.isLoading}
+                error={reportQuery.isError}
+              />
             )}
 
             {/* Filtro per driver acquistati: ogni pista cicla
