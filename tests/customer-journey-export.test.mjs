@@ -28,6 +28,8 @@ const {
   LIST_FIXED_COLS,
   fmtDate,
   journeyTitle,
+  journeyOperator,
+  detailJourneyOperator,
   safeFileName,
   driverLabel,
   itemDescription,
@@ -144,6 +146,25 @@ test('safeFileName: sanifica e collassa, fallback "journey"', () => {
 
 test('detailFileBase: prefisso customer_journey_ + titolo safe', () => {
   assert.equal(detailFileBase(journey({ nome: 'Mario', cognome: 'Rossi' })), 'customer_journey_Mario_Rossi');
+});
+
+test('journey operator is next to the client and does not merge contract salespeople', () => {
+  const j = listJourney({ gettone: { addetto: ' Responsabile CJ ' }, addetti: ['Altro addetto', 'Responsabile CJ'] });
+  assert.equal(journeyOperator(j), 'Responsabile CJ');
+  assert.equal(listExcelBody([j])[0][1], 'Responsabile CJ');
+  assert.ok(listPdfBody([j])[0][0].startsWith('Mario Rossi\nOperatore: Responsabile CJ\n'));
+  assert.equal(journeyOperator({ addetti: ['Altro addetto'] }), 'Non disponibile');
+  assert.equal(journeyOperator({ gettone: { addetto: ' ' } }), 'Non disponibile');
+});
+
+test('detail operator uses the same journey attribution as the list', () => {
+  const j = journey({ id: 'journey-test', triggerBisuiteId: 1 });
+  const items = [
+    item({ id: 'trigger', bisuiteId: 1, bisuiteSaleId: 'sale-1', cjTriggerMobile: true, addetto: 'Responsabile CJ' }),
+    item({ id: 'later', driver: 'fisso', addetto: 'Altro addetto' }),
+  ];
+  assert.equal(detailJourneyOperator(j, items), 'Responsabile CJ');
+  assert.deepEqual(detailExcelHeaderRows(j, items)[1], ['Mario Rossi', 'Operatore journey', 'Responsabile CJ']);
 });
 
 // ===========================================================================
@@ -287,7 +308,7 @@ test('contractsBody: Excel mette l\'emoji del driver in col 0', () => {
 test('detailExcelHeaderRows: titolo, anagrafica, riga vuota finale', () => {
   const rows = detailExcelHeaderRows(journey({ customerType: 'azienda', customerKey: 'IT9', ragioneSociale: 'Acme', telefono: null, codiceCliente: null, openedAt: null }));
   assert.deepEqual(rows[0], ['Customer Journey']);
-  assert.deepEqual(rows[1], ['Acme']);
+  assert.deepEqual(rows[1], ['Acme', 'Operatore journey', 'Non disponibile']);
   assert.deepEqual(rows[2], ['P.IVA', 'IT9']);
   assert.deepEqual(rows[3], ['Telefono', '—']);
   assert.deepEqual(rows[4], ['Cod. cliente', '—']);
@@ -387,6 +408,7 @@ test('actual Schede PDF/XLSX downloads preserve selected filters and long PDF su
     customerKey: 'CF_SINTETICO',
     pdvOrigini: ['NEGOZIO_CLIENTE_ROMA'],
     pdvDestinazioni: ['NEGOZIO_CLIENTE_TORINO'],
+    gettone: { addetto: 'OPERATORE_JOURNEY_TEST' },
   });
   const cases = {
     active: { journeys: [exportedJourney], filterLabel: activeFilterLabel },
@@ -446,8 +468,8 @@ test('actual Schede PDF/XLSX downloads preserve selected filters and long PDF su
   const activeRows = XLSX.utils.sheet_to_json(activeWorkbook.Sheets.Elenco, { header: 1, defval: '' });
   const clientRow = activeRows.find(row => row[0] === 'Cliente Sintetico export filtri');
   assert.ok(clientRow, 'the customer has an export row');
-  assert.deepEqual(clientRow.slice(0, 3), [
-    'Cliente Sintetico export filtri', 'NEGOZIO_CLIENTE_ROMA', 'NEGOZIO_CLIENTE_TORINO',
+  assert.deepEqual(clientRow.slice(0, 4), [
+    'Cliente Sintetico export filtri', 'OPERATORE_JOURNEY_TEST', 'NEGOZIO_CLIENTE_ROMA', 'NEGOZIO_CLIENTE_TORINO',
   ], 'stores are next to the customer in the same Excel row');
   const activeExcelText = activeRows.flat().join(' ');
   for (const expected of [
@@ -486,6 +508,8 @@ test('actual Schede PDF/XLSX downloads preserve selected filters and long PDF su
       }
       const pdfText = compact(pages.join(' '));
       const mainTableText = pdfText.split(compact('Negozi e KPI per cliente'))[0];
+      assert.ok(mainTableText.includes(compact('Operatore: OPERATORE_JOURNEY_TEST')),
+        'journey operator is beside the customer in the main PDF table');
       assert.ok(mainTableText.includes(compact('Origine: NEGOZIO_CLIENTE_ROMA')),
         'origin is in the main customer table, not just the separate summary');
       assert.ok(mainTableText.includes(compact('Destinazione: NEGOZIO_CLIENTE_TORINO')),
@@ -537,7 +561,7 @@ test('listPdfBody: tipo Business/Privato, stato, conteggio attivi, "Si"/""', () 
   assert.equal(rows[0][LIST_FIXED_COLS + 1], 'Si'); // fisso
   assert.equal(rows[0][LIST_FIXED_COLS + 2], ''); // energia
   // riga azienda
-  assert.equal(rows[1][0], 'Acme\nOrigine: Non disponibile\nDestinazione: Senza destinazione');
+  assert.equal(rows[1][0], 'Acme\nOperatore: Non disponibile\nOrigine: Non disponibile\nDestinazione: Senza destinazione');
   assert.equal(rows[1][1], 'Business');
   assert.equal(rows[1][2], 'IT1');
   assert.equal(rows[1][3], 'Chiusa');
@@ -549,24 +573,24 @@ test('listPdfBody: tipo Business/Privato, stato, conteggio attivi, "Si"/""', () 
 // ===========================================================================
 test('listExcelHead: include Telefono e usa emoji per driver', () => {
   const head = listExcelHead();
-  assert.deepEqual(head.slice(0, 8), ['Cliente', 'Negozi origine', 'Negozi destinazione effettiva', 'Tipo', 'CF/P.IVA', 'Telefono', 'Stato', 'Driver attivati']);
-  assert.deepEqual(head.slice(8, 8 + CJ_DRIVER_ORDER.length), CJ_DRIVER_ORDER.map((d) => CJ_DRIVER_EMOJI[d]));
+  assert.deepEqual(head.slice(0, 9), ['Cliente', 'Operatore journey', 'Negozi origine', 'Negozi destinazione effettiva', 'Tipo', 'CF/P.IVA', 'Telefono', 'Stato', 'Driver attivati']);
+  assert.deepEqual(head.slice(9, 9 + CJ_DRIVER_ORDER.length), CJ_DRIVER_ORDER.map((d) => CJ_DRIVER_EMOJI[d]));
 });
 
 test('listExcelBody: include telefono, "Sì" per driver attivati', () => {
   const d = drivers({ energia: { activated: true } });
   const rows = listExcelBody([listJourney({ telefono: '3331234567', drivers: d })]);
-  assert.equal(rows[0][5], '3331234567'); // telefono
-  assert.equal(rows[0][7], `1/${CJ_DRIVER_ORDER.length}`);
-  const energiaIdx = 8 + CJ_DRIVER_ORDER.indexOf('energia');
+  assert.equal(rows[0][6], '3331234567'); // telefono
+  assert.equal(rows[0][8], `1/${CJ_DRIVER_ORDER.length}`);
+  const energiaIdx = 9 + CJ_DRIVER_ORDER.indexOf('energia');
   assert.equal(rows[0][energiaIdx], 'Sì');
-  const mobileIdx = 8 + CJ_DRIVER_ORDER.indexOf('mobile');
+  const mobileIdx = 9 + CJ_DRIVER_ORDER.indexOf('mobile');
   assert.equal(rows[0][mobileIdx], '');
 });
 
 test('listExcelBody: telefono mancante => "—"', () => {
   const rows = listExcelBody([listJourney({ telefono: null })]);
-  assert.equal(rows[0][5], '—');
+  assert.equal(rows[0][6], '—');
 });
 
 test('KPI summary partitions every driver using the same activated flag as the cards', () => {
@@ -593,11 +617,11 @@ test('store/KPI export preserves multiple stores and never substitutes origin fo
     'Roma · Milano', 'Torino · Senza destinazione', driverLabel('fisso'),
     CJ_DRIVER_ORDER.filter(d => d !== 'fisso').map(driverLabel).join(', '),
   ]);
-  assert.deepEqual(listExcelHead().slice(1, 3), listStoreKpiHead().slice(0, 2));
-  assert.deepEqual(listExcelBody([j])[0].slice(1, 3), values.slice(0, 2));
+  assert.deepEqual(listExcelHead().slice(2, 4), listStoreKpiHead().slice(0, 2));
+  assert.deepEqual(listExcelBody([j])[0].slice(2, 4), values.slice(0, 2));
   assert.deepEqual(listExcelHead().slice(-2), listStoreKpiHead().slice(2));
   assert.deepEqual(listExcelBody([j])[0].slice(-2), values.slice(2));
-  assert.equal(listPdfBody([j])[0][0], 'Mario Rossi\nOrigine: Roma · Milano\nDestinazione: Torino · Senza destinazione');
+  assert.equal(listPdfBody([j])[0][0], 'Mario Rossi\nOperatore: Non disponibile\nOrigine: Roma · Milano\nDestinazione: Torino · Senza destinazione');
   assert.equal(listExcelHead().length, listExcelBody([j])[0].length);
   assert.deepEqual(listStoreKpiValues(listJourney()).slice(0, 2), ['Non disponibile', 'Senza destinazione']);
 });

@@ -9,7 +9,7 @@ import type { CjPhoneCommercialSale } from "@shared/customerJourneyPhoneCommerci
 import {
   CJ_DRIVER_EMOJI, LIST_FIXED_COLS,
   type CjExportDriverSummary, type CjListJourney,
-  journeyTitle, detailMeta, detailFileBase,
+  journeyTitle, journeyOperator, detailJourneyOperator, detailMeta, detailFileBase,
   driverTableHead, driverTableBody, contractsHead, contractsBody,
   journeyGettoneRows,
   detailExcelHeaderRows,
@@ -105,14 +105,18 @@ export async function exportJourneyPdf(data: JourneyExportData): Promise<void> {
   doc.setFontSize(10);
   doc.setTextColor(110, 110, 110);
   doc.text(detailMeta(journey), 14, 34);
+  doc.setFontSize(9);
+  const operatorLines = doc.splitTextToSize(`Operatore journey: ${detailJourneyOperator(journey, items)}`, pageW - 28);
+  doc.text(operatorLines, 14, 39);
+  const driverTitleY = Math.max(46, 39 + operatorLines.length * 4 + 3);
 
   // Sezione Driver: icona + nome + stato.
   doc.setFontSize(13);
   doc.setTextColor(40, 40, 40);
-  doc.text("Driver", 14, 44);
+  doc.text("Driver", 14, driverTitleY);
 
   autoTable(doc, {
-    startY: 48,
+    startY: driverTitleY + 4,
     head: [driverTableHead()],
     body: driverTableBody(drivers, false),
     styles: { fontSize: 9, cellPadding: 2, valign: "middle" },
@@ -207,7 +211,7 @@ export function exportJourneyExcel(data: JourneyExportData): void {
   const workbook = XLSX.utils.book_new();
 
   const driverRows: (string | number)[][] = [
-    ...detailExcelHeaderRows(journey),
+    ...detailExcelHeaderRows(journey, items),
     driverTableHead(),
     ...driverTableBody(drivers, true),
   ];
@@ -216,7 +220,7 @@ export function exportJourneyExcel(data: JourneyExportData): void {
   XLSX.utils.book_append_sheet(workbook, wsDriver, "Driver");
 
   const wsKpi = XLSX.utils.aoa_to_sheet([
-    ...detailExcelHeaderRows(journey),
+    ...detailExcelHeaderRows(journey, items),
     ...detailStoreKpiRows(items, drivers),
     ["Criterio KPI", CJ_EXPORT_KPI_LEGEND],
   ]);
@@ -299,7 +303,7 @@ export async function exportJourneyListPdf(data: JourneyListExportData): Promise
     autoTable(doc, {
       startY: 28 + legendLines.length * 4,
       head: [["Cliente / CF-P.IVA", ...listStoreKpiHead()]],
-      body: journeys.map(j => [`${journeyTitle(j)}\n${j.customerKey}`, ...listStoreKpiValues(j)]),
+      body: journeys.map(j => [`${journeyTitle(j)}\n${j.customerKey}\nOperatore: ${journeyOperator(j)}`, ...listStoreKpiValues(j)]),
       styles: { fontSize: 9, cellPadding: 2, valign: "top", overflow: "linebreak" },
       headStyles: { fillColor: [99, 102, 241] },
       rowPageBreak: "avoid",
@@ -323,7 +327,7 @@ export function exportJourneyListExcel(data: JourneyListExportData): void {
 
   const ws = XLSX.utils.aoa_to_sheet(rows);
   ws["!cols"] = [
-    { wch: 32 }, { wch: 32 }, { wch: 32 },
+    { wch: 32 }, { wch: 28 }, { wch: 32 }, { wch: 32 },
     { wch: 10 }, { wch: 18 }, { wch: 16 }, { wch: 10 }, { wch: 14 },
     ...CJ_DRIVER_ORDER.map(() => ({ wch: 6 })),
     ...[18, 22, 18, 45, 45].map(wch => ({ wch })),

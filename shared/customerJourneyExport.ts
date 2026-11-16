@@ -41,6 +41,15 @@ export type CjListJourney = CustomerJourney & {
   pdvDestinazioni?: string[];
 };
 
+/** Journey attribution, not the list of salespeople from all its contracts. */
+export function journeyOperator(j: Pick<CjListJourney, "gettone">): string {
+  return j.gettone?.addetto?.trim() || "Non disponibile";
+}
+
+export function detailJourneyOperator(j: CustomerJourney, items: CustomerJourneyItem[]): string {
+  return journeyOperator({ gettone: buildGettoneJourneys(cjJourneyReportRows(j, items))[0] });
+}
+
 export const CJ_EXPORT_KPI_LEGEND = "KPI presenti/mancanti: driver attivati/non attivati nella scheda cliente; non indicano la maturazione del gettone. I negozi sono quelli dei contratti della journey, non necessariamente il negozio di ogni KPI.";
 
 function exportStores(values: (string | null | undefined)[], destination = false): string {
@@ -335,10 +344,10 @@ export function gettoneBreakdownRows(g?: CjGettoneJourney): (string | number)[][
 }
 
 /** Righe di intestazione del foglio Excel del dettaglio. */
-export function detailExcelHeaderRows(j: CustomerJourney): (string | number)[][] {
+export function detailExcelHeaderRows(j: CustomerJourney, items: CustomerJourneyItem[] = []): (string | number)[][] {
   return [
     ["Customer Journey"],
-    [journeyTitle(j)],
+    [journeyTitle(j), "Operatore journey", detailJourneyOperator(j, items)],
     [`${j.customerType === "azienda" ? "P.IVA" : "CF"}`, j.customerKey],
     ["Telefono", j.telefono || "—"],
     ["Cod. cliente", j.codiceCliente || "—"],
@@ -383,7 +392,7 @@ export function listPdfBody(journeys: CjListJourney[]): (string | number)[][] {
     const m = journeyDriverMap(j);
     const [origine, destinazione] = listStoreKpiValues(j);
     return [
-      `${journeyTitle(j)}\nOrigine: ${origine}\nDestinazione: ${destinazione}`,
+      `${journeyTitle(j)}\nOperatore: ${journeyOperator(j)}\nOrigine: ${origine}\nDestinazione: ${destinazione}`,
       j.customerType === "azienda" ? "Business" : "Privato",
       j.customerKey,
       j.status === "aperta" ? "Aperta" : "Chiusa",
@@ -413,7 +422,7 @@ export function listExcelHeaderRows(
 /** Intestazione tabella elenco Excel: include Telefono + emoji per driver. */
 export function listExcelHead(): string[] {
   return [
-    "Cliente", ...listStoreKpiHead().slice(0, 2),
+    "Cliente", "Operatore journey", ...listStoreKpiHead().slice(0, 2),
     "Tipo", "CF/P.IVA", "Telefono", "Stato", "Driver attivati",
     ...CJ_DRIVER_ORDER.map((d) => CJ_DRIVER_EMOJI[d] || driverLabel(d)),
     "Gettone base stimato", "Extra SIM–smartphone", "Totale stimato",
@@ -429,6 +438,7 @@ export function listExcelBody(journeys: CjListJourney[]): (string | number)[][] 
     const storeKpi = listStoreKpiValues(j);
     return [
       journeyTitle(j),
+      journeyOperator(j),
       ...storeKpi.slice(0, 2),
       j.customerType === "azienda" ? "Business" : "Privato",
       j.customerKey,
