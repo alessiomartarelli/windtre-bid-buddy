@@ -2,7 +2,7 @@ import { memo, useMemo } from "react";
 import { MultiSelectFilter } from "@/components/ui/multi-select-filter";
 import { Label } from "@/components/ui/label";
 import {
-  cjProductFilterOptions, type CjProductFilters, type CjProductRow,
+  cjProductFilterOptions, cjUpdateProductFilter, type CjProductFilters, type CjProductRow,
 } from "@shared/customerJourneyProductFilters";
 
 export default memo(function ProductFilters({ rows, filters, onChange, loading, error }: {
@@ -12,7 +12,7 @@ export default memo(function ProductFilters({ rows, filters, onChange, loading, 
   loading: boolean;
   error: boolean;
 }) {
-  const options = useMemo(() => cjProductFilterOptions(rows), [rows]);
+  const options = useMemo(() => cjProductFilterOptions(rows, filters), [rows, filters]);
   const fields = [
     { key: "categorie", label: "Categoria", all: "Tutte le categorie" },
     { key: "tipologie", label: "Tipologia", all: "Tutte le tipologie" },
@@ -28,7 +28,7 @@ export default memo(function ProductFilters({ rows, filters, onChange, loading, 
             <Label className="text-xs text-muted-foreground">{field.label}</Label>
             <MultiSelectFilter
               values={filters[field.key] ?? []}
-              onChange={values => onChange({ ...filters, [field.key]: values })}
+              onChange={values => onChange(cjUpdateProductFilter(rows, filters, field.key, values))}
               options={options[field.key]}
               allLabel={field.all}
               countLabel={n => `${field.label}: ${n} selezionati`}
@@ -44,7 +44,7 @@ export default memo(function ProductFilters({ rows, filters, onChange, loading, 
           ? "Impossibile caricare gli articoli: ricarica la pagina per usare questi filtri."
           : loading
             ? "Caricamento dei dettagli degli articoli..."
-            : "Più valori nello stesso campo sono alternativi. Campi diversi devono coincidere sullo stesso articolo; la scheda mantiene tutta la journey. Etichetta = descrizione BiSuite. Canoni solo se disponibili."}
+            : "Filtri a cascata: Categoria → Tipologia → Etichetta → Canone. Più valori nello stesso campo sono alternativi; le selezioni successive non compatibili vengono rimosse. La scheda mantiene tutta la journey. Etichetta = descrizione BiSuite."}
       </p>
     </section>
   );

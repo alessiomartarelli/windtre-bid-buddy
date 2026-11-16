@@ -57,17 +57,48 @@ export function cjProductJourneyIds(rows: CjProductRow[], filters: CjProductFilt
   return new Set(rows.filter(row => matchesCjProductFilters(row, filters)).map(row => row.journeyId));
 }
 
-export function cjProductFilterOptions(rows: CjProductRow[]) {
-  const options = (field: "categoria" | "tipologia" | "descrizione") =>
-    [...new Set(rows.map(row => row[field]?.trim()).filter((v): v is string => !!v))]
+export function cjProductFilterOptions(rows: CjProductRow[], filters: CjProductFilters = {}) {
+  // Each menu depends only on its ancestors, never on itself or descendants.
+  // This preserves multiselect alternatives and lets users broaden a selection.
+  const categoryRows = rows.filter(row => matchesCjProductFilters(row, { categorie: filters.categorie }));
+  const typeRows = categoryRows.filter(row => matchesCjProductFilters(row, { tipologie: filters.tipologie }));
+  const labelRows = typeRows.filter(row => matchesCjProductFilters(row, { etichette: filters.etichette }));
+  const options = (source: CjProductRow[], field: "categoria" | "tipologia" | "descrizione") =>
+    [...new Set(source.map(row => row[field]?.trim()).filter((v): v is string => !!v))]
       .sort((a, b) => a.localeCompare(b, "it"))
       .map(value => ({ value, label: value }));
   return {
-    categorie: options("categoria"),
-    tipologie: options("tipologia"),
-    etichette: options("descrizione"),
-    canoni: [...new Set(rows.map(row => cjCanoneValue(row.canone)).filter((v): v is string => v != null))]
+    categorie: options(rows, "categoria"),
+    tipologie: options(categoryRows, "tipologia"),
+    etichette: options(typeRows, "descrizione"),
+    canoni: [...new Set(labelRows.map(row => cjCanoneValue(row.canone)).filter((v): v is string => v != null))]
       .sort((a, b) => Number(a) - Number(b))
       .map(value => ({ value, label: cjCanoneLabel(value) })),
   };
+}
+
+const PRODUCT_FILTER_ORDER = ["categorie", "tipologie", "etichette", "canoni"] as const;
+
+/** Change one field atomically, retaining only compatible downstream selections. */
+export function cjUpdateProductFilter(
+  rows: CjProductRow[],
+  filters: CjProductFilters,
+  field: keyof CjProductFilters,
+  values: string[],
+): CjProductFilters {
+  const next = { ...filters, [field]: values };
+  const changedIndex = PRODUCT_FILTER_ORDER.indexOf(field);
+  let scope = rows;
+  PRODUCT_FILTER_ORDER.forEach((key, index) => {
+    if (index > changedIndex && next[key]?.length) {
+      const available = new Set(scope.map(row => key === "canoni" ? cjCanoneValue(row.canone)
+        : key === "categorie" ? row.categoria?.trim()
+        : key === "tipologie" ? row.tipologia?.trim() : row.descrizione?.trim()));
+      next[key] = next[key]!.filter(value => available.has(value));
+    }
+    if (next[key]?.length) {
+      scope = scope.filter(row => matchesCjProductFilters(row, { [key]: next[key] }));
+    }
+  });
+  return next;
 }
