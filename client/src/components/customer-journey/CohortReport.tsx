@@ -17,6 +17,9 @@ import type { CjCohortData, CjCohortEvent } from "@shared/customerJourneyCohorts
 import { buildCjProgression } from "@shared/customerJourneyProgression";
 import { CJ_NO_DESTINATION_FILTER_VALUE } from "@shared/customerJourney";
 import CohortProgression from "./CohortProgression";
+import { MultiSelectFilter } from "@/components/ui/multi-select-filter";
+import { cjEvolvedCustomers, cjEvolutionGroups, cjSelectionMatches } from "@shared/customerJourneyEvolution";
+import EvolvedCustomers from "./EvolvedCustomers";
 
 interface CohortReportProps {
   triggerDate?: string;
@@ -44,13 +47,13 @@ export default function CohortReport({ triggerDate, onOpenJourney }: CohortRepor
   });
   const [cohortMonth, setCohortMonth] = useState(ALL);
   const defaultCohortChosen = useRef(false);
-  const [observationMonth, setObservationMonth] = useState(ALL);
-  const [shop, setShop] = useState(ALL);
+  const [observationMonth, setObservationMonth] = useState<string[]>([]);
+  const [shop, setShop] = useState<string[]>([]);
   const [pdvAttribution, setPdvAttribution] = useState<"origine" | "destinazione">("origine");
   const [customerType, setCustomerType] = useState(ALL);
   const [search, setSearch] = useState("");
   const [attribution, setAttribution] = useState<"opener" | "seller">("opener");
-  const [employee, setEmployee] = useState(ALL);
+  const [employee, setEmployee] = useState<string[]>([]);
   const [purchasedOnly, setPurchasedOnly] = useState(false);
   const [expanded, setExpanded] = useState<string[]>([]);
   const [cohortClientMembership, setCohortClientMembership] = useState<"active" | "inactive">("active");
@@ -82,16 +85,16 @@ export default function CohortReport({ triggerDate, onOpenJourney }: CohortRepor
     const searchText = search.trim().toLocaleLowerCase("it");
     let customers = model.customers.filter(c =>
       (cohortMonth === ALL || c.cohort === cohortMonth) &&
-      (shop === ALL || c.pdv === shop) &&
+      cjSelectionMatches(shop, c.pdv) &&
       (customerType === ALL || typeByJourney.get(c.journeyId) === customerType) &&
-      (attribution !== "opener" || employee === ALL || c.opener === employee) &&
+      (attribution !== "opener" || cjSelectionMatches(employee, c.opener)) &&
       (!searchText || `${c.cliente} ${c.journeyId} ${c.opener} ${c.pdvOrigine} ${c.pdvDestinazioneEffettiva}`.toLocaleLowerCase("it").includes(searchText)),
     );
     const clientIds = new Set(customers.map(c => c.journeyId));
     let events = model.events.filter(e =>
       clientIds.has(e.journeyId) &&
-      (observationMonth === ALL || e.month === observationMonth) &&
-      (attribution !== "seller" || employee === ALL || e.seller === employee),
+      cjSelectionMatches(observationMonth, e.month) &&
+      (attribution !== "seller" || cjSelectionMatches(employee, e.seller)),
     );
     return { customers, events };
   }, [model, cohortMonth, observationMonth, shop, customerType, typeByJourney, attribution, employee, search]);
@@ -102,28 +105,29 @@ export default function CohortReport({ triggerDate, onOpenJourney }: CohortRepor
   }, [attributionRows, scoped.customers]);
 
   const summary = useMemo(() => summarizeCjCohort(scoped.customers, scoped.events), [scoped.customers, scoped.events]);
+  const evolvedCustomers = useMemo(() => cjEvolvedCustomers(scoped.customers, scoped.events), [scoped.customers, scoped.events]);
   const employeeComparison = useMemo(() => {
     const searchText = search.trim().toLocaleLowerCase("it");
     const baseCustomers = model.customers.filter(c =>
       (cohortMonth === ALL || c.cohort === cohortMonth) &&
-      (shop === ALL || c.pdv === shop) &&
+      cjSelectionMatches(shop, c.pdv) &&
       (customerType === ALL || typeByJourney.get(c.journeyId) === customerType) &&
       (!searchText || `${c.cliente} ${c.journeyId} ${c.opener} ${c.pdvOrigine} ${c.pdvDestinazioneEffettiva}`.toLocaleLowerCase("it").includes(searchText)),
     );
     const baseIds = new Set(baseCustomers.map(c => c.journeyId));
     const baseEvents = model.events.filter(e =>
       baseIds.has(e.journeyId) &&
-      (observationMonth === ALL || e.month === observationMonth),
+      cjSelectionMatches(observationMonth, e.month),
     );
     const names = [...new Set(attribution === "opener" ? baseCustomers.map(c => c.opener) : baseEvents.map(e => e.seller))]
       .filter(Boolean).sort((a, b) => a.localeCompare(b, "it"));
-    return names.map(name => {
+    return names.filter(name => cjSelectionMatches(employee, name)).map(name => {
       const clients = attribution === "opener" ? baseCustomers.filter(c => c.opener === name) : baseCustomers;
       const ids = new Set(clients.map(c => c.journeyId));
       const events = baseEvents.filter(e => ids.has(e.journeyId) && (attribution === "opener" ? true : e.seller === name));
       return { name, ...summarizeCjCohort(clients, events) };
     });
-  }, [model, cohortMonth, observationMonth, shop, customerType, typeByJourney, attribution, search]);
+  }, [model, cohortMonth, observationMonth, shop, customerType, typeByJourney, attribution, employee, search]);
   const monthly = useMemo(() => {
     const months = [...new Set(scoped.events.map(e => e.month))].sort();
     return months.map(month => {
@@ -209,6 +213,31 @@ export default function CohortReport({ triggerDate, onOpenJourney }: CohortRepor
     XLSX.utils.book_append_sheet(workbook, XLSX.utils.json_to_sheet(clean(monthly as unknown as Record<string, unknown>[])), "Mesi osservati");
     XLSX.utils.book_append_sheet(workbook, XLSX.utils.json_to_sheet(clean(inverse as unknown as Record<string, unknown>[])), "Clienti per mese acquisizione");
     XLSX.utils.book_append_sheet(workbook, XLSX.utils.json_to_sheet(clean(employeeComparison as unknown as Record<string, unknown>[])), "Confronto addetti");
+    XLSX.utils.book_append_sheet(workbook, XLSX.utils.json_to_sheet(evolvedCustomers.map(row => ({
+      Cliente: row.customer.cliente, Journey: row.customer.journeyId,
+      "Mese acquisizione / apertura CJ": row.customer.cohort,
+      "PDV SIM iniziale": displayPdv(row.customer.pdv),
+      "Addetto apertura": row.customer.opener,
+      "Mesi evoluzione": row.months.join(", "),
+      "Nuove piste": row.drivers.join(", "),
+      Venditori: row.sellers.join(", "),
+    }))), "Clienti evoluti");
+    for (const dimension of ["shop", "employee"] as const) {
+      XLSX.utils.book_append_sheet(workbook, XLSX.utils.json_to_sheet(
+        cjEvolutionGroups(evolvedCustomers, dimension, attribution).map(row => ({
+          Nome: dimension === "shop" ? displayPdv(row.name) : row.name,
+          "Clienti evoluti distinti": row.clients, "Nuove piste": row.newPiste,
+          "Mesi evoluzione": row.months.join(", "),
+        })),
+      ), dimension === "shop" ? "Evoluti per negozio" : "Evoluti per addetto");
+    }
+    XLSX.utils.book_append_sheet(workbook, XLSX.utils.json_to_sheet([
+      { Filtro: "Mese acquisizione / apertura CJ", Valore: cohortMonth === ALL ? "Tutti" : cohortMonth },
+      { Filtro: "Mesi osservazione", Valore: observationMonth.join(", ") || "Tutti" },
+      { Filtro: "Negozi SIM iniziale", Valore: shop.map(displayPdv).join(", ") || "Tutti" },
+      { Filtro: "Attribuzione addetto", Valore: attribution === "opener" ? "Apertura journey" : "Venditore evento" },
+      { Filtro: "Addetti", Valore: employee.join(", ") || "Tutti" },
+    ]), "Filtri evoluzione");
     const customerExportRows = (clients: typeof customersWithEvents) => clients.map(({ customer }) => ({
       Cliente: customer.cliente, Journey: customer.journeyId, "Mese di acquisizione": customer.cohort, Apertura: customer.opener,
       "PDV attribuzione": displayPdv(customer.pdv),
@@ -340,11 +369,11 @@ export default function CohortReport({ triggerDate, onOpenJourney }: CohortRepor
     <section className="rounded-xl border border-border bg-card p-4 sm:p-5">
       <div className="mb-3 flex items-center gap-2 text-sm font-semibold"><CalendarDays className="h-4 w-4 text-primary" />Filtri dell’evoluzione clienti</div>
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-6">
-        <div><label className="mb-1 block text-xs text-muted-foreground">Mese osservazione</label><Select value={observationMonth} onValueChange={setObservationMonth}><SelectTrigger className={selectClass} data-testid="observation-month"><SelectValue /></SelectTrigger><SelectContent><SelectItem value={ALL}>Tutti i mesi</SelectItem>{observationMonths.map(m => <SelectItem key={m} value={m}>{monthName(m)}</SelectItem>)}</SelectContent></Select></div>
-        <div><label className="mb-1 block text-xs text-muted-foreground">PDV SIM iniziale</label><Select value={shop} onValueChange={setShop}><SelectTrigger className={selectClass}><SelectValue /></SelectTrigger><SelectContent><SelectItem value={ALL}>Tutti i negozi</SelectItem>{shops.map(s => <SelectItem key={s} value={s}>{displayPdv(s)}</SelectItem>)}</SelectContent></Select></div>
+        <div><label className="mb-1 block text-xs text-muted-foreground">Mesi di osservazione</label><MultiSelectFilter values={observationMonth} onChange={setObservationMonth} options={observationMonths.map(m => ({ value: m, label: monthName(m) }))} allLabel="Tutti i mesi" countLabel={n => `${n} mesi selezionati`} testid="observation-month" /></div>
+        <div><label className="mb-1 block text-xs text-muted-foreground">PDV SIM iniziale</label><MultiSelectFilter values={shop} onChange={setShop} options={shops.map(s => ({ value: s, label: displayPdv(s) }))} allLabel="Tutti i negozi" countLabel={n => `${n} negozi selezionati`} testid="cohort-shops" /></div>
         <div><label className="mb-1 block text-xs text-muted-foreground">Tipo cliente</label><Select value={customerType} onValueChange={setCustomerType}><SelectTrigger className={selectClass}><SelectValue /></SelectTrigger><SelectContent><SelectItem value={ALL}>Tutti i tipi</SelectItem><SelectItem value="privato">Privato</SelectItem><SelectItem value="azienda">Azienda</SelectItem></SelectContent></Select></div>
-        <div><label className="mb-1 block text-xs text-muted-foreground">Attribuzione addetto</label><Select value={attribution} onValueChange={v => { setAttribution(v as "opener" | "seller"); setEmployee(ALL); }}><SelectTrigger className={selectClass} data-testid="attribution-mode"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="opener">Apertura journey</SelectItem><SelectItem value="seller">Venditore evento</SelectItem></SelectContent></Select></div>
-        <div><label className="mb-1 block text-xs text-muted-foreground">{attribution === "opener" ? "Addetto apertura" : "Venditore"}</label><Select value={employee} onValueChange={setEmployee}><SelectTrigger className={selectClass}><SelectValue /></SelectTrigger><SelectContent><SelectItem value={ALL}>Tutti gli addetti</SelectItem>{employees.map(name => <SelectItem key={name} value={name}>{name}</SelectItem>)}</SelectContent></Select></div>
+        <div><label className="mb-1 block text-xs text-muted-foreground">Attribuzione addetto</label><Select value={attribution} onValueChange={v => { setAttribution(v as "opener" | "seller"); setEmployee([]); }}><SelectTrigger className={selectClass} data-testid="attribution-mode"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="opener">Apertura journey</SelectItem><SelectItem value="seller">Venditore evento</SelectItem></SelectContent></Select></div>
+        <div><label className="mb-1 block text-xs text-muted-foreground">{attribution === "opener" ? "Addetti apertura" : "Venditori"}</label><MultiSelectFilter values={employee} onChange={setEmployee} options={employees.map(name => ({ value: name, label: name }))} allLabel="Tutti gli addetti" countLabel={n => `${n} addetti selezionati`} testid="cohort-employees" /></div>
       </div>
       <div className="mt-3 flex flex-wrap items-center gap-2" data-testid="cohort-pdv-attribution">
         <span className="text-xs font-medium text-muted-foreground">Attribuisci il PDV della SIM iniziale a:</span>
@@ -353,7 +382,7 @@ export default function CohortReport({ triggerDate, onOpenJourney }: CohortRepor
           type="button"
           size="sm"
           variant={pdvAttribution === value ? "default" : "outline"}
-          onClick={() => { setPdvAttribution(value); setShop(ALL); }}
+          onClick={() => { setPdvAttribution(value); setShop([]); }}
           data-testid={`button-cohort-attribution-${value}`}
         >
           {value === "origine" ? "Origine" : "Destinazione"}
@@ -373,6 +402,7 @@ export default function CohortReport({ triggerDate, onOpenJourney }: CohortRepor
       </CardContent></Card>)}
     </section>
 
+    <EvolvedCustomers customers={evolvedCustomers} attribution={attribution} displayPdv={displayPdv} onOpenJourney={onOpenJourney} />
     <section className="rounded-xl border border-amber-500/30 bg-amber-500/5 p-4">
       <p className="mb-2 text-xs text-muted-foreground">
         Extra SIM–smartphone: esiti espliciti {euro(summary.extraConfirmed)} · presunti {euro(summary.extraPresumed)}.
@@ -418,7 +448,7 @@ export default function CohortReport({ triggerDate, onOpenJourney }: CohortRepor
         </div>
         {employeeComparison.length === 0 ? <p className="p-6 text-center text-sm text-muted-foreground">Nessun contributo addetto per i filtri correnti.</p> : <div className="overflow-x-auto"><table className="w-full min-w-[920px] text-left text-xs">
           <thead className="bg-muted/40 text-muted-foreground"><tr>{["Addetto", "Clienti base", "Riacquisti / %", "Avanzati", "Vendite", "Nuove piste", "Generato", "Confermato", "Presunto"].map(h => <th key={h} className="whitespace-nowrap px-3 py-3 font-medium">{h}</th>)}</tr></thead>
-          <tbody>{employeeComparison.map(row => <tr key={row.name} className={`border-t border-border ${employee === row.name ? "bg-primary/5" : ""}`}><td className="px-3 py-3 font-medium">{row.name}{employee === row.name ? " · selezionato" : ""}</td><td className="px-3 py-3 tabular-nums">{row.clients}</td><td className="px-3 py-3 tabular-nums">{row.repurchased} / {row.percentage.toLocaleString("it-IT", { maximumFractionDigits: 1 })}%</td><td className="px-3 py-3 tabular-nums">{row.advanced}</td><td className="px-3 py-3 tabular-nums">{row.sales}</td><td className="px-3 py-3 tabular-nums">{row.newPiste}</td><td className="px-3 py-3 tabular-nums">{euro(row.generated)}</td><td className="px-3 py-3 tabular-nums">{euro(row.confirmed)}</td><td className="px-3 py-3 tabular-nums">{euro(row.presumed)}</td></tr>)}</tbody>
+          <tbody>{employeeComparison.map(row => <tr key={row.name} className={`border-t border-border ${employee.includes(row.name) ? "bg-primary/5" : ""}`}><td className="px-3 py-3 font-medium">{row.name}{employee.includes(row.name) ? " · selezionato" : ""}</td><td className="px-3 py-3 tabular-nums">{row.clients}</td><td className="px-3 py-3 tabular-nums">{row.repurchased} / {row.percentage.toLocaleString("it-IT", { maximumFractionDigits: 1 })}%</td><td className="px-3 py-3 tabular-nums">{row.advanced}</td><td className="px-3 py-3 tabular-nums">{row.sales}</td><td className="px-3 py-3 tabular-nums">{row.newPiste}</td><td className="px-3 py-3 tabular-nums">{euro(row.generated)}</td><td className="px-3 py-3 tabular-nums">{euro(row.confirmed)}</td><td className="px-3 py-3 tabular-nums">{euro(row.presumed)}</td></tr>)}</tbody>
         </table></div>}
       </section>
       <section className="overflow-hidden rounded-xl border border-border bg-card">

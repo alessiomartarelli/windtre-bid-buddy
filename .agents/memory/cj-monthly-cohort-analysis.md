@@ -58,3 +58,9 @@ La reportistica deve consentire di scegliere il mese di apertura delle CJ e un m
 **Why:** l'utente ha scelto esplicitamente questo nome per rendere la sezione più chiara, senza modifiche ai calcoli.
 
 **How to apply:** mantenere la terminologia tecnica interna quando utile; non reintrodurre «coorti» nei titoli o nei testi rivolti all'utente.
+
+**Dettaglio dei clienti evoluti:** consentire più mesi di osservazione, negozi e addetti e mostrare riepiloghi per negozio/addetto seguiti dai clienti evoluti, sempre collegati al mese di acquisizione, cioè apertura della journey.
+
+**Why:** l'utente ha chiesto di vedere «il dettaglio per negozio e per addetto dei clienti evoluti nel mese o nei mesi di osservazione» e poi la lista rispetto al mese di acquisizione.
+
+**How to apply:** distinguere i clienti distinti nel periodo dai contributi mensili e degli addetti; non sommare le righe dei venditori come se fossero clienti distinti globali.
