@@ -19,6 +19,8 @@ import {
   Users,
   Store,
   X,
+  FileText,
+  FileSpreadsheet,
 } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -36,10 +38,15 @@ import {
   CJ_SATURATION_QUADRANT_META,
   sortGettoneGroups,
   type CjGettoneGroup,
+  type CjGettoneTotals,
   type CjGettoneSortKey,
   type CjGettoneSortDir,
   type CjSaturationQuadrant,
 } from "@shared/customerJourney";
+import {
+  exportGettoneAnalysisPdf,
+  exportGettoneAnalysisExcel,
+} from "@/lib/customerJourneyExport";
 
 type SaturationEntityDim = "addetto" | "negozio";
 
@@ -157,6 +164,9 @@ interface GettoneSaturationViewProps {
   addettoGroups: CjGettoneGroup[];
   pdvAttribution: "origine" | "destinazione";
   onPdvAttributionChange: (v: "origine" | "destinazione") => void;
+  totals?: CjGettoneTotals;
+  scenarioLabel?: string;
+  filterLabel?: string;
 }
 
 export default function GettoneSaturationView({
@@ -164,6 +174,9 @@ export default function GettoneSaturationView({
   addettoGroups,
   pdvAttribution,
   onPdvAttributionChange,
+  totals,
+  scenarioLabel,
+  filterLabel,
 }: GettoneSaturationViewProps) {
   const [entityDim, setEntityDim] = useState<SaturationEntityDim>("addetto");
   const [sortKey, setSortKey] = useState<CjGettoneSortKey>("saturazionePotenzialePct");
@@ -271,6 +284,52 @@ export default function GettoneSaturationView({
             ))}
           </div>
         )}
+        <div className="ml-auto flex items-center gap-1.5">
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={rankedGroups.length === 0}
+            onClick={() =>
+              exportGettoneAnalysisPdf({
+                groups: rankedGroups,
+                cohortGroups: activeGroups,
+                totals,
+                entityLabel: entityColLabel,
+                scenarioLabel,
+                filterLabel: [
+                  filterLabel,
+                  quadrantFilter !== "all" ? `Quadrante: ${CJ_SATURATION_QUADRANT_META[quadrantFilter].label}` : "",
+                ].filter(Boolean).join(" · ") || undefined,
+              })
+            }
+            data-testid="button-export-saturation-pdf"
+          >
+            <FileText className="h-4 w-4 mr-1.5" />
+            PDF
+          </Button>
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={rankedGroups.length === 0}
+            onClick={() =>
+              exportGettoneAnalysisExcel({
+                groups: rankedGroups,
+                cohortGroups: activeGroups,
+                totals,
+                entityLabel: entityColLabel,
+                scenarioLabel,
+                filterLabel: [
+                  filterLabel,
+                  quadrantFilter !== "all" ? `Quadrante: ${CJ_SATURATION_QUADRANT_META[quadrantFilter].label}` : "",
+                ].filter(Boolean).join(" · ") || undefined,
+              })
+            }
+            data-testid="button-export-saturation-excel"
+          >
+            <FileSpreadsheet className="h-4 w-4 mr-1.5" />
+            Excel
+          </Button>
+        </div>
       </div>
 
       {activeGroups.length === 0 ? (

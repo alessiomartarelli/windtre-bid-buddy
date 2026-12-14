@@ -8,7 +8,7 @@ import type { CustomerJourney, CustomerJourneyItem, CjDriver } from "@shared/sch
 import type { CjPhoneCommercialSale } from "@shared/customerJourneyPhoneCommercial";
 import {
   CJ_DRIVER_EMOJI, LIST_FIXED_COLS,
-  type CjExportDriverSummary, type CjListJourney,
+  type CjExportDriverSummary, type CjListJourney, type CjGettoneAnalysisExportData,
   journeyTitle, journeyOperator, detailJourneyOperator, detailMeta, detailFileBase,
   driverTableHead, driverTableBody, contractsHead, contractsBody,
   journeyGettoneRows,
@@ -16,6 +16,10 @@ import {
   listSubtitle, listPdfHead, listPdfBody,
   listExcelHeaderRows, listExcelHead, listExcelBody,
   CJ_EXPORT_KPI_LEGEND, detailStoreKpiRows, listStoreKpiHead, listStoreKpiValues,
+  gettoneAnalysisFileBase, gettoneAnalysisSubtitle,
+  gettoneAnalysisPdfHead, gettoneAnalysisPdfBody,
+  gettoneAnalysisExcelHeaderRows, gettoneAnalysisExcelHead, gettoneAnalysisExcelBody,
+  gettoneAnalysisSummaryRows,
 } from "@shared/customerJourneyExport";
 import { CJ_DRIVER_ICONS } from "./customerJourneyIcons";
 
@@ -335,4 +339,87 @@ export function exportJourneyListExcel(data: JourneyListExportData): void {
   XLSX.utils.book_append_sheet(workbook, ws, "Elenco");
 
   XLSX.writeFile(workbook, "customer_journey_elenco.xlsx");
+}
+
+export type GettoneAnalysisExportData = CjGettoneAnalysisExportData;
+
+export function exportGettoneAnalysisPdf(data: GettoneAnalysisExportData): void {
+  const exportedAt = new Date();
+  const doc = new jsPDF({ orientation: "landscape" });
+  const pageW = doc.internal.pageSize.getWidth();
+
+  doc.setFontSize(18);
+  doc.setTextColor(40, 40, 40);
+  doc.text("Customer Journey — Analisi gettoni", 14, 18);
+
+  doc.setFontSize(9.5);
+  doc.setTextColor(110, 110, 110);
+  const subtitleLines = doc.splitTextToSize(
+    gettoneAnalysisSubtitle(data, exportedAt),
+    pageW - 28,
+  );
+  doc.text(subtitleLines, 14, 25);
+
+  autoTable(doc, {
+    startY: Math.max(31, 25 + subtitleLines.length * 4.5 + 2),
+    head: [gettoneAnalysisPdfHead(data.entityLabel)],
+    body: gettoneAnalysisPdfBody(data.groups, data.cohortGroups),
+    styles: { fontSize: 7.5, cellPadding: 1.6, valign: "middle", overflow: "linebreak" },
+    headStyles: { fillColor: [99, 102, 241], fontSize: 7.5, halign: "center" },
+    rowPageBreak: "avoid",
+    showHead: "everyPage",
+    columnStyles: {
+      0: { cellWidth: 44 },
+      1: { cellWidth: 13, halign: "right" },
+      2: { cellWidth: 15, halign: "right" },
+      3: { cellWidth: 17, halign: "right" },
+      4: { cellWidth: 17, halign: "right" },
+      5: { cellWidth: 17, halign: "right" },
+      6: { cellWidth: 19, halign: "right" },
+      7: { cellWidth: 21, halign: "right" },
+      8: { cellWidth: 21, halign: "right" },
+      9: { cellWidth: 22, halign: "right" },
+      10: { cellWidth: 23, halign: "right" },
+      11: { cellWidth: 40 },
+    },
+  });
+
+  autoTable(doc, {
+    startY: ((doc as any).lastAutoTable?.finalY ?? 60) + 8,
+    head: [["Riepilogo coorte e quadranti", "Valore"]],
+    body: gettoneAnalysisSummaryRows(data.groups, data.totals, data.cohortGroups),
+    styles: { fontSize: 8.5, cellPadding: 1.8, overflow: "linebreak" },
+    headStyles: { fillColor: [99, 102, 241], fontSize: 8.5 },
+    columnStyles: { 0: { cellWidth: 75 }, 1: { cellWidth: 45, halign: "right" } },
+    rowPageBreak: "avoid",
+  });
+
+  doc.save(`${gettoneAnalysisFileBase(data.entityLabel)}.pdf`);
+}
+
+export function exportGettoneAnalysisExcel(data: GettoneAnalysisExportData): void {
+  const exportedAt = new Date();
+  const workbook = XLSX.utils.book_new();
+
+  const rows: (string | number)[][] = [
+    ...gettoneAnalysisExcelHeaderRows(data, exportedAt),
+    gettoneAnalysisExcelHead(data.entityLabel),
+    ...gettoneAnalysisExcelBody(data.groups, data.cohortGroups),
+  ];
+  const ws = XLSX.utils.aoa_to_sheet(rows);
+  ws["!cols"] = [
+    { wch: 30 }, { wch: 8 }, { wch: 10 }, { wch: 11 },
+    { wch: 12 }, { wch: 12 }, { wch: 14 }, { wch: 17 },
+    { wch: 15 }, { wch: 16 }, { wch: 16 }, { wch: 24 },
+  ];
+  XLSX.utils.book_append_sheet(workbook, ws, "Analisi gettoni");
+
+  const summarySheet = XLSX.utils.aoa_to_sheet([
+    ["Indicatore", "Valore"],
+    ...gettoneAnalysisSummaryRows(data.groups, data.totals, data.cohortGroups),
+  ]);
+  summarySheet["!cols"] = [{ wch: 34 }, { wch: 24 }];
+  XLSX.utils.book_append_sheet(workbook, summarySheet, "Riepilogo");
+
+  XLSX.writeFile(workbook, `${gettoneAnalysisFileBase(data.entityLabel)}.xlsx`);
 }

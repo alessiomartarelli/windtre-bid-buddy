@@ -68,6 +68,7 @@ import {
 import {
   exportJourneyPdf, exportJourneyExcel,
   exportJourneyListPdf, exportJourneyListExcel,
+  exportGettoneAnalysisPdf, exportGettoneAnalysisExcel,
 } from "@/lib/customerJourneyExport";
 import { cjAppliedFilterMetadata, journeyGettoneRows } from "@shared/customerJourneyExport";
 import CohortReport from "@/components/customer-journey/CohortReport";
@@ -2284,6 +2285,17 @@ function AnalisiViewImpl({
   const satOptions = [25, 50, 75, 100];
   const prodOptions = Array.from({ length: CJ_MAX_PISTE }, (_, i) => i + 1);
   const { conPct, senzaPct } = crossSellPercentuali(totals.clienti, totals.conProdotti);
+  const gettoneScenarioLabel = saturation === 100 && extraProdotti === CJ_MAX_PISTE
+    ? `Scenario: potenziale pieno residuo (fino a ${CJ_MAX_PISTE} piste)`
+    : `Scenario: ${saturation}% clienti +${extraProdotti} ${extraProdotti === 1 ? "prodotto" : "prodotti"}`;
+  const gettoneFilterLabel = cjAppliedFilterMetadata(
+    { ...diagnosticFilters, ...EMPTY_CJ_PRODUCT_FILTERS },
+    dateFrom,
+    dateTo,
+  ).map(({ label, value }) => `${label}: ${value}`).join(" · ") || undefined;
+  const currentEntityLabel = dim === "negozio"
+    ? `PDV ${pdvAttribution === "origine" ? "origine" : "destinazione"}`
+    : dimLabel[dim];
 
   return (
     <div className="space-y-4">
@@ -2507,6 +2519,46 @@ function AnalisiViewImpl({
             ))}
           </div>
         )}
+        {dim !== "saturazione" && (
+          <div className="ml-auto flex items-center gap-1.5">
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={sortedGroups.length === 0}
+              onClick={() =>
+                exportGettoneAnalysisPdf({
+                  groups: sortedGroups,
+                  totals,
+                  entityLabel: currentEntityLabel,
+                  scenarioLabel: gettoneScenarioLabel,
+                  filterLabel: gettoneFilterLabel,
+                })
+              }
+              data-testid="button-export-gettone-pdf"
+            >
+              <FileText className="h-4 w-4 mr-1.5" />
+              PDF
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={sortedGroups.length === 0}
+              onClick={() =>
+                exportGettoneAnalysisExcel({
+                  groups: sortedGroups,
+                  totals,
+                  entityLabel: currentEntityLabel,
+                  scenarioLabel: gettoneScenarioLabel,
+                  filterLabel: gettoneFilterLabel,
+                })
+              }
+              data-testid="button-export-gettone-excel"
+            >
+              <FileSpreadsheet className="h-4 w-4 mr-1.5" />
+              Excel
+            </Button>
+          </div>
+        )}
       </div>
 
       {/* Tabella aggregata gettoni o vista dedicata Saturazione */}
@@ -2516,6 +2568,9 @@ function AnalisiViewImpl({
           addettoGroups={addettoGroups}
           pdvAttribution={pdvAttribution}
           onPdvAttributionChange={onPdvAttributionChange}
+          totals={totals}
+          scenarioLabel={gettoneScenarioLabel}
+          filterLabel={gettoneFilterLabel}
         />
       ) : (
       <Card>

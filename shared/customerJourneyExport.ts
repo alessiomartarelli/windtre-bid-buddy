@@ -1,7 +1,8 @@
 import {
   CJ_DRIVER_LABELS, CJ_DRIVER_ORDER, CJ_ITEM_STATE_LABELS, economicStateDisplayLabel,
   cjJourneyReportRows, buildGettoneJourneys, cjPhoneEligibility, cjPhoneKey, cjT0Month, CJ_PHONE_REASONS,
-  CJ_NO_DESTINATION_FILTER_VALUE, type CjGettoneJourney, type CjListFilters,
+  CJ_NO_DESTINATION_FILTER_VALUE, classifySaturationQuadrants, CJ_SATURATION_QUADRANT_META,
+  type CjGettoneJourney, type CjGettoneGroup, type CjGettoneTotals, type CjSaturationQuadrant, type CjListFilters,
 } from "./customerJourney";
 import type { CustomerJourney, CustomerJourneyItem, CjDriver } from "./schema";
 import { cjPhoneIccidLinks, type CjPhoneIccidLink } from "./customerJourneyPhoneLink";
@@ -455,4 +456,209 @@ export function listExcelBody(journeys: CjListJourney[]): (string | number)[][] 
       ...storeKpi.slice(2),
     ];
   });
+}
+
+// === ANALISI GETTONI — export Excel e PDF con saturazione potenziale e quadrante ===
+
+export const CJ_NO_BASE_OPENINGS_LABEL = "Senza aperture base";
+
+const CJ_QUADRANT_EXPORT_ORDER: CjSaturationQuadrant[] = [
+  "top_performer",
+  "alta_efficienza",
+  "grande_opportunita",
+  "da_sviluppare",
+];
+
+export interface CjGettoneAnalysisExportData {
+  groups: CjGettoneGroup[];
+  /** Coorte completa su cui calcolare le medie dei quadranti (default: `groups`). */
+  cohortGroups?: CjGettoneGroup[];
+  totals?: CjGettoneTotals;
+  entityLabel: string;
+  scenarioLabel?: string;
+  filterLabel?: string;
+}
+
+export function gettoneQuadrantLabel(quadrant: CjSaturationQuadrant | null | undefined): string {
+  return quadrant ? CJ_SATURATION_QUADRANT_META[quadrant].label : CJ_NO_BASE_OPENINGS_LABEL;
+}
+
+export function formatGettoneSaturationPct(pct: number | null | undefined): string {
+  if (pct == null || !Number.isFinite(pct)) return "—";
+  return `${pct.toLocaleString("it-IT", { maximumFractionDigits: 1 })}%`;
+}
+
+export function roundGettoneSaturationPct(pct: number | null | undefined): number | string {
+  if (pct == null || !Number.isFinite(pct)) return "—";
+  return Math.round(pct * 10) / 10;
+}
+
+function fmtEuroWhole(v: number): string {
+  return `${Math.round(v).toLocaleString("it-IT")} €`;
+}
+
+export function gettoneAnalysisFileBase(entityLabel: string): string {
+  return `customer_journey_analisi_gettoni_${safeFileName(entityLabel.toLowerCase())}`;
+}
+
+export function gettoneAnalysisSubtitle(
+  data: CjGettoneAnalysisExportData,
+  exportedAt: Date,
+): string {
+  const cohort = data.cohortGroups ?? data.groups;
+  const analysis = classifySaturationQuadrants(cohort);
+  const cohortNote = analysis.points.length > 0
+    ? `Media coorte: potenziale base ${fmtEuroWhole(analysis.avgPotenzialeBase)} · saturazione ${formatGettoneSaturationPct(analysis.avgSaturazionePct)}`
+    : "Nessuna apertura base nella coorte per il calcolo dei quadranti";
+  return [
+    `${data.groups.length} ${data.groups.length === 1 ? "gruppo" : "gruppi"} (${data.entityLabel})`,
+    data.scenarioLabel,
+    data.filterLabel,
+    cohortNote,
+    `Esportato il ${fmtDate(exportedAt)}`,
+  ].filter(Boolean).join("  ·  ");
+}
+
+export function gettoneAnalysisExcelHeaderRows(
+  data: CjGettoneAnalysisExportData,
+  exportedAt: Date,
+): (string | number)[][] {
+  const cohort = data.cohortGroups ?? data.groups;
+  const analysis = classifySaturationQuadrants(cohort);
+  const rows: (string | number)[][] = [
+    ["Customer Journey — Analisi gettoni"],
+    [`${data.groups.length} ${data.groups.length === 1 ? "gruppo" : "gruppi"} (${data.entityLabel})`],
+  ];
+  if (data.scenarioLabel) rows.push([data.scenarioLabel]);
+  if (data.filterLabel) rows.push([data.filterLabel]);
+  rows.push([
+    analysis.points.length > 0
+      ? `Media coorte: potenziale base ${fmtEuroWhole(analysis.avgPotenzialeBase)} · saturazione ${formatGettoneSaturationPct(analysis.avgSaturazionePct)}`
+      : "Nessuna apertura base nella coorte per il calcolo dei quadranti",
+  ]);
+  rows.push([`Esportato il ${fmtDate(exportedAt)}`]);
+  rows.push([]);
+  return rows;
+}
+
+export function gettoneAnalysisExcelHead(entityLabel: string): string[] {
+  return [
+    entityLabel,
+    "SIM",
+    "Clienti",
+    "+prodotti",
+    "Base (€)",
+    "Extra (€)",
+    "Stimato (€)",
+    "Incl. presunti (€)",
+    "Potenziale (€)",
+    "Potenziale base",
+    "Saturazione (%)",
+    "Profilo quadrante",
+  ];
+}
+
+export function gettoneAnalysisExcelBody(
+  groups: readonly CjGettoneGroup[],
+  cohortGroups?: readonly CjGettoneGroup[],
+): (string | number)[][] {
+  const analysis = classifySaturationQuadrants(cohortGroups ?? groups);
+  const quadrantByKey = new Map(analysis.points.map((p) => [p.group.key, p.quadrant]));
+  return groups.map((g) => {
+    const hasBase = g.potenzialeBaseTotale > 0 && g.saturazionePotenzialePct != null;
+    const quadrant = hasBase ? quadrantByKey.get(g.key) : null;
+    return [
+      g.label,
+      g.simAttivate,
+      g.clienti,
+      g.conProdotti,
+      g.gettoneBase,
+      g.extraStimato,
+      g.fatturato,
+      g.fatturatoMaturato,
+      Math.round(g.potenziale * 100) / 100,
+      g.potenzialeBaseTotale,
+      hasBase ? roundGettoneSaturationPct(g.saturazionePotenzialePct) : "—",
+      gettoneQuadrantLabel(quadrant),
+    ];
+  });
+}
+
+export function gettoneAnalysisPdfHead(entityLabel: string): string[] {
+  return [
+    entityLabel,
+    "SIM",
+    "Clienti",
+    "+prodotti",
+    "Base €",
+    "Extra €",
+    "Stimato €",
+    "Incl. presunti €",
+    "Potenziale €",
+    "Potenziale base",
+    "Saturazione (%)",
+    "Profilo quadrante",
+  ];
+}
+
+export function gettoneAnalysisPdfBody(
+  groups: readonly CjGettoneGroup[],
+  cohortGroups?: readonly CjGettoneGroup[],
+): (string | number)[][] {
+  const analysis = classifySaturationQuadrants(cohortGroups ?? groups);
+  const quadrantByKey = new Map(analysis.points.map((p) => [p.group.key, p.quadrant]));
+  return groups.map((g) => {
+    const hasBase = g.potenzialeBaseTotale > 0 && g.saturazionePotenzialePct != null;
+    const quadrant = hasBase ? quadrantByKey.get(g.key) : null;
+    return [
+      g.label,
+      g.simAttivate,
+      g.clienti,
+      g.conProdotti,
+      g.gettoneBase,
+      g.extraStimato,
+      g.fatturato,
+      g.fatturatoMaturato,
+      Math.round(g.potenziale),
+      g.potenzialeBaseTotale,
+      hasBase ? formatGettoneSaturationPct(g.saturazionePotenzialePct) : "—",
+      gettoneQuadrantLabel(quadrant),
+    ];
+  });
+}
+
+export function gettoneAnalysisSummaryRows(
+  groups: readonly CjGettoneGroup[],
+  totals?: CjGettoneTotals,
+  cohortGroups?: readonly CjGettoneGroup[],
+): (string | number)[][] {
+  const analysis = classifySaturationQuadrants(cohortGroups ?? groups);
+  const rows: (string | number)[][] = [];
+  if (totals) {
+    const weightedPct = totals.potenzialeBaseTotale > 0
+      ? (totals.gettoneBase / totals.potenzialeBaseTotale) * 100
+      : null;
+    rows.push(
+      ["SIM valide cumulative", totals.simAttivate],
+      ["Clienti unici con SIM attiva", totals.clienti],
+      ["Rami SIM aperti", totals.ramiSimAperti],
+      ["Clienti +prodotti", totals.conProdotti],
+      ["Gettone base stimato (€)", totals.gettoneBase],
+      ["Extra coppie SIM–smartphone (€)", totals.extraStimato],
+      ["Totale stimato (€)", totals.fatturato],
+      ["Incl. presunti (€)", totals.fatturatoMaturato],
+      ["Potenziale non espresso (€)", Math.round(totals.potenziale * 100) / 100],
+      ["Potenziale base", totals.potenzialeBaseTotale],
+      ["Saturazione ponderata (%)", formatGettoneSaturationPct(weightedPct)],
+    );
+  }
+  rows.push(
+    ["Media potenziale base coorte", analysis.points.length > 0 ? fmtEuroWhole(analysis.avgPotenzialeBase) : "—"],
+    ["Media saturazione coorte (%)", analysis.points.length > 0 ? formatGettoneSaturationPct(analysis.avgSaturazionePct) : "—"],
+  );
+  for (const q of CJ_QUADRANT_EXPORT_ORDER) {
+    rows.push([`Quadrante — ${CJ_SATURATION_QUADRANT_META[q].label}`, analysis.counts[q]]);
+  }
+  rows.push([`Quadrante — ${CJ_NO_BASE_OPENINGS_LABEL}`, analysis.excludedWithoutBase.length]);
+  return rows;
 }

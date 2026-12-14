@@ -54,9 +54,26 @@ const {
   listStoreKpiHead,
   listStoreKpiValues,
   detailStoreKpiRows,
+  CJ_NO_BASE_OPENINGS_LABEL,
+  gettoneQuadrantLabel,
+  formatGettoneSaturationPct,
+  roundGettoneSaturationPct,
+  gettoneAnalysisFileBase,
+  gettoneAnalysisSubtitle,
+  gettoneAnalysisExcelHeaderRows,
+  gettoneAnalysisExcelHead,
+  gettoneAnalysisExcelBody,
+  gettoneAnalysisPdfHead,
+  gettoneAnalysisPdfBody,
+  gettoneAnalysisSummaryRows,
 } = await import('../shared/customerJourneyExport.ts');
 
-const { CJ_DRIVER_ORDER, CJ_NO_DESTINATION_FILTER_VALUE } = await import('../shared/customerJourney.ts');
+const {
+  CJ_DRIVER_ORDER,
+  CJ_NO_DESTINATION_FILTER_VALUE,
+  CJ_SATURATION_QUADRANT_META,
+  classifySaturationQuadrants,
+} = await import('../shared/customerJourney.ts');
 const root = fileURLToPath(new URL('../', import.meta.url));
 const fileTestOutput = path.join(root, 'generated-artifacts/cj-list-filter-files');
 
@@ -638,4 +655,270 @@ test('detail store/KPI summary separates effective destination from manual desti
   assert.equal(rows[2][1], 'Nessuno');
   assert.equal(rows[3][1], CJ_DRIVER_ORDER.map(driverLabel).join(', '));
   assert.ok(!JSON.stringify(rows).includes('MANUALE'));
+});
+
+// ===========================================================================
+// ANALISI GETTONI — Potenziale base, Saturazione (%) e Profilo quadrante.
+// ===========================================================================
+function gettoneGroup(over = {}) {
+  const potenzialeBaseTotale = over.potenzialeBaseTotale ?? 120;
+  const gettoneBase = over.gettoneBase ?? 30;
+  const extraStimato = over.extraStimato ?? 0;
+  const saturazionePotenzialePct = 'saturazionePotenzialePct' in over
+    ? over.saturazionePotenzialePct
+    : (potenzialeBaseTotale > 0 ? (gettoneBase / potenzialeBaseTotale) * 100 : null);
+  return {
+    key: over.key ?? over.label ?? 'G1',
+    label: over.label ?? 'Gruppo 1',
+    ramiSimAperti: over.ramiSimAperti ?? 1,
+    simAttivate: over.simAttivate ?? 1,
+    clienti: over.clienti ?? 1,
+    conProdotti: over.conProdotti ?? (gettoneBase > 0 ? 1 : 0),
+    fatturato: over.fatturato ?? (gettoneBase + extraStimato),
+    fatturatoMaturato: over.fatturatoMaturato ?? gettoneBase,
+    potenziale: over.potenziale ?? Math.max(0, potenzialeBaseTotale - gettoneBase),
+    potenzialeBaseTotale,
+    saturazionePotenzialePct,
+    gettoneBase,
+    gettoneBaseMaturato: over.gettoneBaseMaturato ?? gettoneBase,
+    gettoneBaseEsplicito: over.gettoneBaseEsplicito ?? gettoneBase,
+    gettoneBasePresunto: over.gettoneBasePresunto ?? 0,
+    gettoneBaseConfermato: over.gettoneBaseConfermato ?? 0,
+    extraCoppie: over.extraCoppie ?? (extraStimato / 20),
+    extraStimato,
+    extraMaturato: over.extraMaturato ?? extraStimato,
+    extraEsplicito: over.extraEsplicito ?? 0,
+    extraPresunto: over.extraPresunto ?? extraStimato,
+    extraConfermato: over.extraConfermato ?? 0,
+    ...over,
+    potenzialeBaseTotale,
+    saturazionePotenzialePct,
+  };
+}
+
+test('gettoneAnalysis heads include Potenziale base, Saturazione (%) and Profilo quadrante', () => {
+  assert.deepEqual(gettoneAnalysisExcelHead('Addetto').slice(-3), [
+    'Potenziale base', 'Saturazione (%)', 'Profilo quadrante',
+  ]);
+  assert.equal(gettoneAnalysisExcelHead('PDV origine')[0], 'PDV origine');
+  assert.deepEqual(gettoneAnalysisPdfHead('PDV destinazione').slice(-3), [
+    'Potenziale base', 'Saturazione (%)', 'Profilo quadrante',
+  ]);
+  assert.equal(gettoneAnalysisFileBase('PDV origine'), 'customer_journey_analisi_gettoni_pdv_origine');
+});
+
+test('gettoneAnalysis body matches classifySaturationQuadrants for all 4 quadrants and groups without base openings', () => {
+  // Media potenziale base = (600 + 120 + 600 + 120) / 4 = 360
+  // Media saturazione     = (50  + 50  + 10  + 10 ) / 4 = 30%
+  // SoloExtra ha potenzialeBaseTotale = 0 => escluso dalle medie, "Senza aperture base"
+  const groups = [
+    gettoneGroup({ key: 'top', label: 'Top Store', clienti: 5, simAttivate: 6, potenzialeBaseTotale: 600, gettoneBase: 300, extraStimato: 20 }),
+    gettoneGroup({ key: 'eff', label: 'Efficiente', clienti: 1, simAttivate: 1, potenzialeBaseTotale: 120, gettoneBase: 60 }),
+    gettoneGroup({ key: 'opp', label: 'Opportunita', clienti: 5, simAttivate: 5, potenzialeBaseTotale: 600, gettoneBase: 60 }),
+    gettoneGroup({ key: 'dev', label: 'Da Sviluppare', clienti: 1, simAttivate: 1, potenzialeBaseTotale: 120, gettoneBase: 12 }),
+    gettoneGroup({ key: 'no-base', label: 'Solo Extra', clienti: 1, simAttivate: 1, conProdotti: 0, potenzialeBaseTotale: 0, gettoneBase: 0, extraStimato: 20, saturazionePotenzialePct: null }),
+  ];
+
+  const analysis = classifySaturationQuadrants(groups);
+  const expectedByKey = new Map(analysis.points.map(p => [p.group.key, CJ_SATURATION_QUADRANT_META[p.quadrant].label]));
+
+  const excelRows = gettoneAnalysisExcelBody(groups);
+  const pdfRows = gettoneAnalysisPdfBody(groups);
+  assert.equal(excelRows.length, groups.length);
+  assert.equal(pdfRows.length, groups.length);
+  assert.equal(excelRows[0].length, gettoneAnalysisExcelHead('PDV origine').length);
+  assert.equal(pdfRows[0].length, gettoneAnalysisPdfHead('PDV origine').length);
+
+  // Top performer (50%, 600€)
+  assert.deepEqual(excelRows[0].slice(-3), [600, 50, expectedByKey.get('top')]);
+  assert.equal(excelRows[0].at(-1), 'Top performer');
+  assert.deepEqual(pdfRows[0].slice(-3), [600, '50%', 'Top performer']);
+
+  // Alta efficienza (50%, 120€)
+  assert.deepEqual(excelRows[1].slice(-3), [120, 50, expectedByKey.get('eff')]);
+  assert.equal(excelRows[1].at(-1), 'Alta efficienza');
+  assert.deepEqual(pdfRows[1].slice(-3), [120, '50%', 'Alta efficienza']);
+
+  // Grande opportunità (10%, 600€)
+  assert.deepEqual(excelRows[2].slice(-3), [600, 10, expectedByKey.get('opp')]);
+  assert.equal(excelRows[2].at(-1), 'Grande opportunità');
+  assert.deepEqual(pdfRows[2].slice(-3), [600, '10%', 'Grande opportunità']);
+
+  // Da sviluppare (10%, 120€)
+  assert.deepEqual(excelRows[3].slice(-3), [120, 10, expectedByKey.get('dev')]);
+  assert.equal(excelRows[3].at(-1), 'Da sviluppare');
+  assert.deepEqual(pdfRows[3].slice(-3), [120, '10%', 'Da sviluppare']);
+
+  // Gruppo senza aperture base: Potenziale base = 0, Saturazione = "—", Profilo = "Senza aperture base"
+  assert.deepEqual(excelRows[4].slice(-3), [0, '—', CJ_NO_BASE_OPENINGS_LABEL]);
+  assert.deepEqual(pdfRows[4].slice(-3), [0, '—', CJ_NO_BASE_OPENINGS_LABEL]);
+
+  // Se esportiamo una vista filtrata (es. solo Opportunita) passando cohortGroups,
+  // il profilo quadrante resta ancorato alle medie dell'intera coorte.
+  const filteredRows = gettoneAnalysisExcelBody([groups[2]], groups);
+  assert.equal(filteredRows[0].at(-1), 'Grande opportunità');
+
+  // Riepilogo quadranti
+  const summary = new Map(gettoneAnalysisSummaryRows(groups));
+  assert.equal(summary.get('Quadrante — Top performer'), 1);
+  assert.equal(summary.get('Quadrante — Alta efficienza'), 1);
+  assert.equal(summary.get('Quadrante — Grande opportunità'), 1);
+  assert.equal(summary.get('Quadrante — Da sviluppare'), 1);
+  assert.equal(summary.get(`Quadrante — ${CJ_NO_BASE_OPENINGS_LABEL}`), 1);
+});
+
+test('gettoneAnalysis handles cohorts with only groups without base openings', () => {
+  const onlyNoBase = [
+    gettoneGroup({ key: 'x1', label: 'Solo Extra 1', potenzialeBaseTotale: 0, gettoneBase: 0, extraStimato: 20, saturazionePotenzialePct: null }),
+  ];
+  const date = new Date('2026-07-10T00:00:00.000Z');
+  assert.match(gettoneAnalysisSubtitle({ groups: onlyNoBase, entityLabel: 'PDV origine' }, date), /Nessuna apertura base/);
+  assert.ok(gettoneAnalysisExcelHeaderRows({ groups: onlyNoBase, entityLabel: 'PDV origine' }, date)
+    .some(([v]) => String(v).includes('Nessuna apertura base')));
+  const summary = new Map(gettoneAnalysisSummaryRows(onlyNoBase));
+  assert.equal(summary.get('Media potenziale base coorte'), '—');
+  assert.equal(summary.get('Media saturazione coorte (%)'), '—');
+  assert.equal(summary.get(`Quadrante — ${CJ_NO_BASE_OPENINGS_LABEL}`), 1);
+  assert.equal(formatGettoneSaturationPct(null), '—');
+  assert.equal(roundGettoneSaturationPct(null), '—');
+  assert.equal(gettoneQuadrantLabel(null), CJ_NO_BASE_OPENINGS_LABEL);
+});
+
+test('actual Analisi gettoni PDF/XLSX downloads include Potenziale base, Saturazione (%) and Profilo quadrante', { timeout: 120_000 }, async () => {
+  const gettoneFileOutput = path.join(root, 'generated-artifacts/cj-gettone-export-files');
+  await rm(gettoneFileOutput, { recursive: true, force: true });
+  await mkdir(gettoneFileOutput, { recursive: true });
+
+  const groups = [
+    gettoneGroup({ key: 'pdv-top', label: 'PDV ROMA TOP', clienti: 5, simAttivate: 6, potenzialeBaseTotale: 600, gettoneBase: 300, extraStimato: 20 }),
+    gettoneGroup({ key: 'pdv-opp', label: 'PDV MILANO OPP', clienti: 5, simAttivate: 5, potenzialeBaseTotale: 600, gettoneBase: 60 }),
+    gettoneGroup({ key: 'pdv-extra', label: 'PDV SOLO EXTRA', clienti: 1, simAttivate: 1, conProdotti: 0, potenzialeBaseTotale: 0, gettoneBase: 0, extraStimato: 20, saturazionePotenzialePct: null }),
+  ];
+  const exportData = {
+    groups,
+    entityLabel: 'PDV origine',
+    scenarioLabel: 'Scenario: potenziale pieno residuo (fino a 5 piste)',
+    filterLabel: 'Inserimento SIM dal: 2026-07-01 · Inserimento SIM al: 2026-07-31',
+    totals: {
+      ramiSimAperti: 12,
+      simAttivate: 12,
+      clienti: 10,
+      conProdotti: 6,
+      fatturato: 400,
+      fatturatoMaturato: 360,
+      potenziale: 840,
+      potenzialeBaseTotale: 1200,
+      pisteAttive: 10,
+      gettoneBase: 360,
+      gettoneBaseMaturato: 360,
+      gettoneBaseEsplicito: 360,
+      gettoneBasePresunto: 0,
+      gettoneBaseConfermato: 0,
+      extraCoppie: 2,
+      extraStimato: 40,
+      extraMaturato: 0,
+      extraEsplicito: 0,
+      extraPresunto: 0,
+      extraConfermato: 0,
+    },
+  };
+
+  const bundle = await build({
+    stdin: {
+      contents: `import { exportGettoneAnalysisPdf, exportGettoneAnalysisExcel } from './client/src/lib/customerJourneyExport.ts';
+        const data = ${JSON.stringify(exportData)};
+        document.querySelector('#gettone-pdf').onclick = () => exportGettoneAnalysisPdf(data);
+        document.querySelector('#gettone-excel').onclick = () => exportGettoneAnalysisExcel(data);`,
+      resolveDir: root,
+      sourcefile: 'cj-gettone-file-harness.ts',
+    },
+    bundle: true,
+    write: false,
+    format: 'iife',
+    platform: 'browser',
+    tsconfig: path.join(root, 'tsconfig.json'),
+  });
+  const server = createServer((req, res) => {
+    res.setHeader('Content-Type', req.url === '/bundle.js' ? 'text/javascript' : 'text/html');
+    res.end(req.url === '/bundle.js' ? bundle.outputFiles[0].contents
+      : '<!doctype html><button id="gettone-pdf">PDF</button><button id="gettone-excel">Excel</button><script src="/bundle.js"></script>');
+  });
+  let browser;
+  const errors = [];
+  try {
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+    browser = await launchBrowser();
+    const context = await browser.newContext({ acceptDownloads: true });
+    const page = await context.newPage();
+    page.on('pageerror', error => errors.push(error.message));
+    await page.goto(`http://127.0.0.1:${server.address().port}`);
+
+    for (const [format, ext] of [['pdf', 'pdf'], ['excel', 'xlsx']]) {
+      const pending = page.waitForEvent('download');
+      await page.locator(`#gettone-${format}`).click();
+      const download = await pending;
+      assert.equal(download.suggestedFilename(), `customer_journey_analisi_gettoni_pdv_origine.${ext}`);
+      await download.saveAs(path.join(gettoneFileOutput, `analisi.${ext}`));
+      assert.equal(await download.failure(), null);
+    }
+    assert.deepEqual(errors, [], 'Analisi gettoni export must not throw in the browser');
+  } finally {
+    await browser?.close();
+    await new Promise(resolve => server.close(resolve));
+  }
+
+  // Verify Excel
+  const wb = XLSX.read(await readFile(path.join(gettoneFileOutput, 'analisi.xlsx')), { type: 'buffer' });
+  assert.deepEqual(wb.SheetNames, ['Analisi gettoni', 'Riepilogo']);
+  const sheetRows = XLSX.utils.sheet_to_json(wb.Sheets['Analisi gettoni'], { header: 1, defval: '' });
+  const headRow = sheetRows.find(r => r[0] === 'PDV origine');
+  assert.ok(headRow, 'Excel contains Analisi gettoni header row');
+  assert.deepEqual(headRow.slice(-3), ['Potenziale base', 'Saturazione (%)', 'Profilo quadrante']);
+  const romaRow = sheetRows.find(r => r[0] === 'PDV ROMA TOP');
+  const milanoRow = sheetRows.find(r => r[0] === 'PDV MILANO OPP');
+  const extraRow = sheetRows.find(r => r[0] === 'PDV SOLO EXTRA');
+  assert.deepEqual(romaRow.slice(-3), [600, 50, 'Top performer']);
+  assert.deepEqual(milanoRow.slice(-3), [600, 10, 'Grande opportunità']);
+  assert.deepEqual(extraRow.slice(-3), [0, '—', 'Senza aperture base']);
+
+  // Verify PDF
+  const compact = text => text.replace(/\s+/g, '');
+  const bytes = await readFile(path.join(gettoneFileOutput, 'analisi.pdf'));
+  assert.equal(bytes.subarray(0, 5).toString(), '%PDF-');
+  const loading = getDocument({ data: new Uint8Array(bytes), useSystemFonts: true });
+  const pdf = await loading.promise;
+  try {
+    const pages = [];
+    for (let pageNumber = 1; pageNumber <= pdf.numPages; pageNumber++) {
+      const page = await pdf.getPage(pageNumber);
+      const content = await page.getTextContent();
+      const textItems = content.items.filter(item => 'str' in item && item.str.trim());
+      pages.push(textItems.map(item => item.str).join(' '));
+      for (const item of textItems) {
+        const [x, y] = item.transform.slice(4);
+        assert.ok(x >= 28 && x + item.width <= page.view[2] - 28,
+          `Analisi gettoni PDF text stays within horizontal bounds: ${item.str}`);
+        assert.ok(y >= 20 && y <= page.view[3] - 20,
+          `Analisi gettoni PDF text stays within vertical bounds: ${item.str}`);
+      }
+    }
+    const pdfText = compact(pages.join(' '));
+    for (const expected of [
+      'Potenziale base',
+      'Saturazione (%)',
+      'Profilo quadrante',
+      'PDV ROMA TOP',
+      '50%',
+      'Top performer',
+      'PDV MILANO OPP',
+      '10%',
+      'Grande opportunità',
+      'PDV SOLO EXTRA',
+      'Senza aperture base',
+    ]) {
+      assert.ok(pdfText.includes(compact(expected)), `Analisi gettoni PDF includes "${expected}"`);
+    }
+  } finally {
+    await loading.destroy();
+  }
 });
