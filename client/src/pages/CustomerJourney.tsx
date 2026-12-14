@@ -1133,12 +1133,15 @@ export default function CustomerJourneyPage() {
   );
   const gettoneGroups = gettoneDim === "negozio" ? gettoneGroupsByPdv : gettoneGroupsByAddetto;
   // Dettaglio negozio item-level; addetto resta raggruppato per journey.
-  const gettoneDetail = useMemo(
-    () => gettoneDim === "negozio"
-      ? gettoneDetailByPdv(gettoneJourneys)
-      : gettoneDetailByKey(gettoneJourneys, gettoneAddettoKeyFn),
-    [gettoneJourneys, gettoneAddettoKeyFn, gettoneDim],
+  const gettoneDetailByPdvMap = useMemo(
+    () => gettoneDetailByPdv(gettoneJourneys),
+    [gettoneJourneys],
   );
+  const gettoneDetailByAddettoMap = useMemo(
+    () => gettoneDetailByKey(gettoneJourneys, gettoneAddettoKeyFn),
+    [gettoneJourneys, gettoneAddettoKeyFn],
+  );
+  const gettoneDetail = gettoneDim === "negozio" ? gettoneDetailByPdvMap : gettoneDetailByAddettoMap;
 
   const hasActiveFilters =
     typeFilter !== "tutti" || pdvFilter.length > 0 ||
@@ -1835,6 +1838,8 @@ export default function CustomerJourneyPage() {
                     pdvGroups={gettoneGroupsByPdv}
                     addettoGroups={gettoneGroupsByAddetto}
                     detail={gettoneDetail}
+                    pdvDetail={gettoneDetailByPdvMap}
+                    addettoDetail={gettoneDetailByAddettoMap}
                     dim={gettoneDim}
                     onDimChange={setGettoneDim}
                     pdvAttribution={pdvAttribution}
@@ -2197,6 +2202,8 @@ function AnalisiViewImpl({
   pdvGroups,
   addettoGroups,
   detail,
+  pdvDetail,
+  addettoDetail,
   dim,
   onDimChange,
   pdvAttribution,
@@ -2220,6 +2227,8 @@ function AnalisiViewImpl({
   pdvGroups: CjGettoneGroup[];
   addettoGroups: CjGettoneGroup[];
   detail: Map<string, CjGettoneDetailRow[]>;
+  pdvDetail: Map<string, CjGettoneDetailRow[]>;
+  addettoDetail: Map<string, CjGettoneDetailRow[]>;
   dim: GettoneDim;
   onDimChange: (d: GettoneDim) => void;
   pdvAttribution: "origine" | "destinazione";
@@ -2566,8 +2575,11 @@ function AnalisiViewImpl({
         <GettoneSaturationView
           pdvGroups={pdvGroups}
           addettoGroups={addettoGroups}
+          pdvDetail={pdvDetail}
+          addettoDetail={addettoDetail}
           pdvAttribution={pdvAttribution}
           onPdvAttributionChange={onPdvAttributionChange}
+          onOpenJourney={onOpenJourney}
           totals={totals}
           scenarioLabel={gettoneScenarioLabel}
           filterLabel={gettoneFilterLabel}

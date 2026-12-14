@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { Fragment, useMemo, useState } from "react";
 import {
   ResponsiveContainer,
   ScatterChart,
@@ -15,6 +15,8 @@ import {
   ArrowUp,
   ArrowDown,
   ArrowUpDown,
+  ChevronDown,
+  ChevronRight,
   TrendingUp,
   Users,
   Store,
@@ -35,8 +37,10 @@ import {
 } from "@/components/ui/table";
 import {
   classifySaturationQuadrants,
+  CJ_MAX_PISTE,
   CJ_SATURATION_QUADRANT_META,
   sortGettoneGroups,
+  type CjGettoneDetailRow,
   type CjGettoneGroup,
   type CjGettoneTotals,
   type CjGettoneSortKey,
@@ -162,8 +166,11 @@ function ScatterTooltipContent({
 interface GettoneSaturationViewProps {
   pdvGroups: CjGettoneGroup[];
   addettoGroups: CjGettoneGroup[];
+  pdvDetail: Map<string, CjGettoneDetailRow[]>;
+  addettoDetail: Map<string, CjGettoneDetailRow[]>;
   pdvAttribution: "origine" | "destinazione";
   onPdvAttributionChange: (v: "origine" | "destinazione") => void;
+  onOpenJourney: (journeyId: string) => void;
   totals?: CjGettoneTotals;
   scenarioLabel?: string;
   filterLabel?: string;
@@ -172,18 +179,23 @@ interface GettoneSaturationViewProps {
 export default function GettoneSaturationView({
   pdvGroups,
   addettoGroups,
+  pdvDetail,
+  addettoDetail,
   pdvAttribution,
   onPdvAttributionChange,
+  onOpenJourney,
   totals,
   scenarioLabel,
   filterLabel,
 }: GettoneSaturationViewProps) {
   const [entityDim, setEntityDim] = useState<SaturationEntityDim>("addetto");
+  const [expanded, setExpanded] = useState<string | null>(null);
   const [sortKey, setSortKey] = useState<CjGettoneSortKey>("saturazionePotenzialePct");
   const [sortDir, setSortDir] = useState<CjGettoneSortDir>("desc");
   const [quadrantFilter, setQuadrantFilter] = useState<CjSaturationQuadrant | "all">("all");
 
   const activeGroups = entityDim === "addetto" ? addettoGroups : pdvGroups;
+  const activeDetail = entityDim === "addetto" ? addettoDetail : pdvDetail;
 
   const analysis = useMemo(
     () => classifySaturationQuadrants(activeGroups),
@@ -253,7 +265,7 @@ export default function GettoneSaturationView({
         <Button
           variant={entityDim === "addetto" ? "default" : "outline"}
           size="sm"
-          onClick={() => { setEntityDim("addetto"); setQuadrantFilter("all"); }}
+          onClick={() => { setEntityDim("addetto"); setQuadrantFilter("all"); setExpanded(null); }}
           data-testid="button-saturation-entity-addetto"
         >
           <Users className="h-3.5 w-3.5 mr-1.5" />
@@ -262,7 +274,7 @@ export default function GettoneSaturationView({
         <Button
           variant={entityDim === "negozio" ? "default" : "outline"}
           size="sm"
-          onClick={() => { setEntityDim("negozio"); setQuadrantFilter("all"); }}
+          onClick={() => { setEntityDim("negozio"); setQuadrantFilter("all"); setExpanded(null); }}
           data-testid="button-saturation-entity-negozio"
         >
           <Store className="h-3.5 w-3.5 mr-1.5" />
@@ -488,7 +500,7 @@ export default function GettoneSaturationView({
                 <div>
                   <CardTitle className="text-base">Classifica saturazione</CardTitle>
                   <CardDescription className="text-xs mt-0.5">
-                    Clicca sulle intestazioni di colonna per ordinare la classifica.
+                    Clicca sulle intestazioni di colonna per ordinare o su una riga per espandere il dettaglio clienti.
                   </CardDescription>
                 </div>
                 {quadrantFilter !== "all" && (
@@ -513,6 +525,7 @@ export default function GettoneSaturationView({
                 <Table>
                   <TableHeader>
                     <TableRow>
+                      <TableHead className="w-8"></TableHead>
                       <TableHead aria-sort={sortKey === "label" ? (sortDir === "asc" ? "ascending" : "descending") : "none"}>
                         <button
                           type="button"
@@ -598,60 +611,132 @@ export default function GettoneSaturationView({
                       const quadrant = quadrantByKey.get(g.key);
                       const satPct = g.saturazionePotenzialePct;
                       const barWidth = satPct == null ? 0 : Math.min(100, Math.max(0, satPct));
+                      const isOpen = expanded === g.key;
+                      const rows = activeDetail.get(g.key) ?? [];
                       return (
-                        <TableRow key={g.key} data-testid={`row-saturation-${g.key}`}>
-                          <TableCell className="font-medium" data-testid={`text-saturation-label-${g.key}`}>
-                            {g.label}
-                          </TableCell>
-                          <TableCell>
-                            {quadrant ? (
-                              <Badge
-                                variant="outline"
-                                className={`text-[11px] font-medium ${QUADRANT_COLORS[quadrant].badge}`}
-                                data-testid={`badge-saturation-quadrant-${g.key}`}
-                              >
-                                {CJ_SATURATION_QUADRANT_META[quadrant].label}
-                              </Badge>
-                            ) : (
-                              <span
-                                className="text-xs text-muted-foreground"
-                                data-testid={`badge-saturation-quadrant-${g.key}`}
-                              >
-                                Senza aperture base
-                              </span>
-                            )}
-                          </TableCell>
-                          <TableCell className="text-right tabular-nums">{g.simAttivate}</TableCell>
-                          <TableCell className="text-right tabular-nums">{g.clienti}</TableCell>
-                          <TableCell className="text-right tabular-nums">{g.conProdotti}</TableCell>
-                          <TableCell className="text-right tabular-nums font-semibold text-emerald-600 dark:text-emerald-400">
-                            {fmtEuro(g.fatturato)}
-                          </TableCell>
-                          <TableCell className="text-right tabular-nums text-amber-600 dark:text-amber-400">
-                            {fmtEuro(g.potenziale)}
-                          </TableCell>
-                          <TableCell className="text-right tabular-nums" data-testid={`text-saturation-pct-${g.key}`}>
-                            {satPct == null ? (
-                              <span className="text-muted-foreground">—</span>
-                            ) : (
-                              <div className="flex flex-col items-end gap-1">
-                                <div className="flex items-baseline gap-2">
-                                  <span className="font-semibold">{fmtPct(satPct)}</span>
-                                  <span className="text-[10px] text-muted-foreground">
-                                    {fmtEuroZero(g.gettoneBase)} / {fmtEuroZero(g.potenzialeBaseTotale)}
-                                  </span>
+                        <Fragment key={g.key}>
+                          <TableRow
+                            className="cursor-pointer"
+                            onClick={() => setExpanded(isOpen ? null : g.key)}
+                            data-testid={`row-saturation-${g.key}`}
+                          >
+                            <TableCell className="pr-0 text-muted-foreground">
+                              {isOpen ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}
+                            </TableCell>
+                            <TableCell className="font-medium" data-testid={`text-saturation-label-${g.key}`}>
+                              {g.label}
+                            </TableCell>
+                            <TableCell>
+                              {quadrant ? (
+                                <Badge
+                                  variant="outline"
+                                  className={`text-[11px] font-medium ${QUADRANT_COLORS[quadrant].badge}`}
+                                  data-testid={`badge-saturation-quadrant-${g.key}`}
+                                >
+                                  {CJ_SATURATION_QUADRANT_META[quadrant].label}
+                                </Badge>
+                              ) : (
+                                <span
+                                  className="text-xs text-muted-foreground"
+                                  data-testid={`badge-saturation-quadrant-${g.key}`}
+                                >
+                                  Senza aperture base
+                                </span>
+                              )}
+                            </TableCell>
+                            <TableCell className="text-right tabular-nums">{g.simAttivate}</TableCell>
+                            <TableCell className="text-right tabular-nums">{g.clienti}</TableCell>
+                            <TableCell className="text-right tabular-nums">{g.conProdotti}</TableCell>
+                            <TableCell className="text-right tabular-nums font-semibold text-emerald-600 dark:text-emerald-400">
+                              {fmtEuro(g.fatturato)}
+                            </TableCell>
+                            <TableCell className="text-right tabular-nums text-amber-600 dark:text-amber-400">
+                              {fmtEuro(g.potenziale)}
+                            </TableCell>
+                            <TableCell className="text-right tabular-nums" data-testid={`text-saturation-pct-${g.key}`}>
+                              {satPct == null ? (
+                                <span className="text-muted-foreground">—</span>
+                              ) : (
+                                <div className="flex flex-col items-end gap-1">
+                                  <div className="flex items-baseline gap-2">
+                                    <span className="font-semibold">{fmtPct(satPct)}</span>
+                                    <span className="text-[10px] text-muted-foreground">
+                                      {fmtEuroZero(g.gettoneBase)} / {fmtEuroZero(g.potenzialeBaseTotale)}
+                                    </span>
+                                  </div>
+                                  <div className="h-1.5 w-28 rounded-full bg-muted overflow-hidden">
+                                    <div
+                                      className={`h-full rounded-full ${quadrant ? QUADRANT_COLORS[quadrant].bar : "bg-primary"}`}
+                                      style={{ width: `${barWidth}%` }}
+                                      data-testid={`bar-saturation-${g.key}`}
+                                    />
+                                  </div>
                                 </div>
-                                <div className="h-1.5 w-28 rounded-full bg-muted overflow-hidden">
-                                  <div
-                                    className={`h-full rounded-full ${quadrant ? QUADRANT_COLORS[quadrant].bar : "bg-primary"}`}
-                                    style={{ width: `${barWidth}%` }}
-                                    data-testid={`bar-saturation-${g.key}`}
-                                  />
+                              )}
+                            </TableCell>
+                          </TableRow>
+                          {isOpen && (
+                            <TableRow data-testid={`detail-saturation-${g.key}`}>
+                              <TableCell colSpan={9} className="bg-muted/40 p-0">
+                                <div className="px-4 py-3">
+                                  <p className="text-xs font-medium text-muted-foreground mb-2">
+                                    {entityDim === "negozio"
+                                      ? `${g.clienti} ${g.clienti === 1 ? "cliente" : "clienti"} con SIM attiva venduta qui · ${g.extraCoppie} ${g.extraCoppie === 1 ? "coppia extra" : "coppie extra"} vendute qui`
+                                      : `${g.clienti} ${g.clienti === 1 ? "cliente attivo" : "clienti attivi"} nella CJ · saturazione cross-sell per SIM`}
+                                  </p>
+                                  <Table>
+                                    <TableHeader>
+                                      <TableRow>
+                                        <TableHead>Cliente</TableHead>
+                                        <TableHead className="text-right">SIM attive</TableHead>
+                                        <TableHead className="text-right">Piste attive</TableHead>
+                                        <TableHead className="text-right">% saturazione</TableHead>
+                                        <TableHead className="text-right">Stimato</TableHead>
+                                        <TableHead className="text-right">Incl. presunti</TableHead>
+                                      </TableRow>
+                                    </TableHeader>
+                                    <TableBody>
+                                      {rows.map((r) => (
+                                        <TableRow key={r.journeyId} data-testid={`detail-saturation-sim-${r.journeyId}`}>
+                                          <TableCell className="font-medium">
+                                            <button
+                                              type="button"
+                                              className="text-left text-primary hover:underline"
+                                              onClick={() => onOpenJourney(r.journeyId)}
+                                              data-testid={`button-saturation-open-${r.journeyId}`}
+                                            >
+                                              <span data-testid={`text-saturation-sim-cliente-${r.journeyId}`}>
+                                                {r.cliente || "Senza nominativo"}
+                                              </span>
+                                            </button>
+                                          </TableCell>
+                                          <TableCell className="text-right tabular-nums">
+                                            {r.simAttive}
+                                          </TableCell>
+                                          <TableCell className="text-right tabular-nums" data-testid={`text-saturation-sim-piste-${r.journeyId}`}>
+                                            {r.pisteAttive}/{CJ_MAX_PISTE}
+                                          </TableCell>
+                                          <TableCell className="text-right tabular-nums font-semibold" data-testid={`text-saturation-sim-saturazione-${r.journeyId}`}>
+                                            {fmtPct(r.saturazionePct)}
+                                          </TableCell>
+                                          <TableCell className="text-right tabular-nums text-emerald-600 dark:text-emerald-400">
+                                            {fmtEuro(r.fatturato)}
+                                            <div className="text-[10px] text-muted-foreground">
+                                              Base {fmtEuro(r.gettoneBase)} · extra {fmtEuro(r.extraStimato)}
+                                            </div>
+                                          </TableCell>
+                                          <TableCell className="text-right tabular-nums">
+                                            {fmtEuro(r.fatturatoMaturato)}
+                                          </TableCell>
+                                        </TableRow>
+                                      ))}
+                                    </TableBody>
+                                  </Table>
                                 </div>
-                              </div>
-                            )}
-                          </TableCell>
-                        </TableRow>
+                              </TableCell>
+                            </TableRow>
+                          )}
+                        </Fragment>
                       );
                     })}
                   </TableBody>

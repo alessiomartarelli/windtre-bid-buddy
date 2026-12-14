@@ -1713,3 +1713,139 @@ test('scenario 12: gettone column sorting, Saturazione column, and Saturazione t
     await pool.end().catch(() => {});
   }
 });
+
+// ---------------------------------------------------------------------------
+// SCENARIO 13 (Task #706): espansione dettaglio clienti dalla classifica del
+// tab Saturazione (Addetti + Negozi con attribuzione Origine/Destinazione +
+// link apertura scheda cliente).
+// ---------------------------------------------------------------------------
+test('scenario 13: Saturation tab ranking expands customer drill-down for Addetti and Negozi (Origine/Destinazione) and opens journey card', async () => {
+  const pool = await newPool();
+  const session = await signup({ prefix: 'cj_gettone_ui', fullName: 'CJ Saturation Drilldown', organizationName: uniq('CJSatDrill') });
+  const browser = await launchBrowser();
+  try {
+    await setCjTriggerDate(pool, session.orgId, '2026-01-01');
+    const tag = crypto.randomBytes(3).toString('hex').toUpperCase();
+    const ADD_A = `ADD SAT A ${tag}`;
+    const ADD_B = `ADD SAT B ${tag}`;
+    const PDV_ORIGINE = `PDV ORIG ${tag}`;
+    const PDV_DEST = `PDV DEST ${tag}`;
+    const PDV_B = `PDV B ${tag}`;
+
+    // Cliente A: 2 piste attive (40%), venduto su PDV_ORIGINE ma destinato a PDV_DEST.
+    const jA = await seedJourney(pool, session.orgId, {
+      customerKey: uniq('CFSATA').toUpperCase(),
+      nome: 'Cliente Sat Alfa',
+      addetto: ADD_A,
+      pdv: PDV_ORIGINE,
+      pdvOrigine: PDV_ORIGINE,
+      items: [
+        { driver: 'mobile', state: 'inserito', pdvOrigine: PDV_ORIGINE, pdvDestinazione: PDV_DEST, cjTriggerMobile: true },
+        { driver: 'fisso', state: 'inserito', pdvOrigine: PDV_ORIGINE, pdvDestinazione: PDV_DEST },
+        { driver: 'energia', state: 'inserito', pdvOrigine: PDV_ORIGINE, pdvDestinazione: PDV_DEST },
+      ],
+    });
+    await attachSaleDestination(pool, session.orgId, jA, 'mobile', PDV_DEST);
+    await attachSaleDestination(pool, session.orgId, jA, 'fisso', PDV_DEST);
+    await attachSaleDestination(pool, session.orgId, jA, 'energia', PDV_DEST);
+    // Cliente B: 0 piste attive (0%), solo SIM su PDV_B.
+    const jB = await seedJourney(pool, session.orgId, {
+      customerKey: uniq('CFSATB').toUpperCase(),
+      nome: 'Cliente Sat Beta',
+      addetto: ADD_B,
+      pdv: PDV_B,
+      pdvOrigine: PDV_B,
+      items: [
+        { driver: 'mobile', state: 'inserito', pdvOrigine: PDV_B },
+      ],
+    });
+
+    const context = await newAuthedContext(browser, session);
+    const page = await openAnalisiByAddetto(context);
+
+    await page.getByTestId('button-gettone-dim-saturazione').click();
+    await page.getByTestId('gettone-saturation-view').waitFor({ state: 'visible', timeout: 10000 });
+
+    // 1) Vista Addetti: il dettaglio non è aperto prima del click.
+    assert.equal(await page.getByTestId(`detail-saturation-${ADD_A}`).count(), 0);
+
+    // Click sulla riga ADD_A => espande il dettaglio clienti con piste attive, % saturazione e link scheda.
+    await page.getByTestId(`row-saturation-${ADD_A}`).click();
+    const addDetail = page.getByTestId(`detail-saturation-${ADD_A}`);
+    await addDetail.waitFor({ state: 'visible', timeout: 10000 });
+    assert.equal(
+      (await addDetail.getByTestId(`text-saturation-sim-cliente-${jA}`).innerText()).trim(),
+      'Cliente Sat Alfa',
+    );
+    assert.equal(
+      (await addDetail.getByTestId(`text-saturation-sim-piste-${jA}`).innerText()).trim(),
+      '2/5',
+    );
+    assert.equal(
+      (await addDetail.getByTestId(`text-saturation-sim-saturazione-${jA}`).innerText()).trim(),
+      '40%',
+    );
+
+    // Click sul link cliente => apre la scheda Customer Journey.
+    await addDetail.getByTestId(`button-saturation-open-${jA}`).click();
+    await page.getByTestId('button-back').waitFor({ state: 'visible', timeout: 10000 });
+    await page.getByText('Cliente Sat Alfa').first().waitFor({ state: 'visible', timeout: 10000 });
+
+    // Torna all'Analisi gettoni (rimane sul tab Saturazione).
+    await page.getByTestId('button-back').click();
+    await page.getByTestId('gettone-saturation-view').waitFor({ state: 'visible', timeout: 10000 });
+
+    // Espandi e richiudi ADD_B.
+    await page.getByTestId(`row-saturation-${ADD_B}`).click();
+    const addBDetail = page.getByTestId(`detail-saturation-${ADD_B}`);
+    await addBDetail.waitFor({ state: 'visible', timeout: 10000 });
+    assert.equal(
+      (await addBDetail.getByTestId(`text-saturation-sim-piste-${jB}`).innerText()).trim(),
+      '0/5',
+    );
+    assert.equal(
+      (await addBDetail.getByTestId(`text-saturation-sim-saturazione-${jB}`).innerText()).trim(),
+      '0%',
+    );
+    await page.getByTestId(`row-saturation-${ADD_B}`).click();
+    assert.equal(await page.getByTestId(`detail-saturation-${ADD_B}`).count(), 0);
+
+    // 2) Vista Negozi — attribuzione Origine: Cliente Sat Alfa compare sotto PDV_ORIGINE.
+    await page.getByTestId('button-saturation-entity-negozio').click();
+    await page.getByTestId('saturation-pdv-attribution').waitFor({ state: 'visible', timeout: 10000 });
+    await page.getByTestId(`row-saturation-${PDV_ORIGINE}`).click();
+    const origDetail = page.getByTestId(`detail-saturation-${PDV_ORIGINE}`);
+    await origDetail.waitFor({ state: 'visible', timeout: 10000 });
+    assert.equal(
+      (await origDetail.getByTestId(`text-saturation-sim-cliente-${jA}`).innerText()).trim(),
+      'Cliente Sat Alfa',
+    );
+    assert.equal(
+      (await origDetail.getByTestId(`text-saturation-sim-piste-${jA}`).innerText()).trim(),
+      '2/5',
+    );
+
+    // 3) Attribuzione Destinazione: Cliente Sat Alfa si sposta sotto PDV_DEST.
+    await page.getByTestId('button-saturation-attribution-destinazione').click();
+    await page.getByTestId(`row-saturation-${PDV_DEST}`).waitFor({ state: 'visible', timeout: 10000 });
+    assert.equal(await page.getByTestId(`row-saturation-${PDV_ORIGINE}`).count(), 0);
+    await page.getByTestId(`row-saturation-${PDV_DEST}`).click();
+    const destDetail = page.getByTestId(`detail-saturation-${PDV_DEST}`);
+    await destDetail.waitFor({ state: 'visible', timeout: 10000 });
+    assert.equal(
+      (await destDetail.getByTestId(`text-saturation-sim-cliente-${jA}`).innerText()).trim(),
+      'Cliente Sat Alfa',
+    );
+    assert.equal(
+      (await destDetail.getByTestId(`text-saturation-sim-saturazione-${jA}`).innerText()).trim(),
+      '40%',
+    );
+
+    await page.close();
+    await context.close();
+  } finally {
+    await browser.close().catch(() => {});
+    await cleanupOrg(pool, session);
+    await pool.end().catch(() => {});
+  }
+});
