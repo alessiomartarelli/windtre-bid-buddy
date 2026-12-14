@@ -138,7 +138,7 @@ test('isCjItemActive: KO operativo e annullato/stornato economico NON attivi, il
 // ===========================================================================
 // aggregateReport — conteggi per dimensione NEGOZIO.
 // Due journey distinte nello stesso PDV con stati misti: clienti = 2 (Set),
-// contratti = 3 item, attivati = 2 (uno ko escluso), valore = somma.
+// contratti = 3 item, attivati = 2 (uno ko escluso), nessun campo valore.
 // ===========================================================================
 test('aggregateReport: per negozio, clienti=journey distinte, contratti=item', () => {
   const rows = [
@@ -152,7 +152,7 @@ test('aggregateReport: per negozio, clienti=journey distinte, contratti=item', (
   assert.equal(g[0].clienti, 2, 'due journey distinte (j1, j2)');
   assert.equal(g[0].contratti, 3, 'tre item totali');
   assert.equal(g[0].attivati, 2, 'ko escluso dal conteggio attivati');
-  assert.equal(g[0].valore, 35, 'somma 10+5+20');
+  assert.equal('valore' in g[0], false, 'il gruppo non espone più il campo valore');
 });
 
 // ===========================================================================
@@ -171,35 +171,41 @@ test('aggregateReport: clienti = journey distinte anche con più item', () => {
 });
 
 // ===========================================================================
-// aggregateReport — raggruppa per ADDETTO e ordina per valore decrescente.
+// aggregateReport — raggruppa per ADDETTO e ordina per contratti decrescenti
+// (indipendentemente dal campo valore sulle righe in ingresso).
 // ===========================================================================
-test('aggregateReport: per addetto, ordinato per valore decrescente', () => {
+test('aggregateReport: per addetto, ordinato per contratti decrescenti', () => {
   const rows = [
-    row({ journeyId: 'j1', addetto: 'Anna', valore: 5 }),
-    row({ journeyId: 'j2', addetto: 'Bruno', valore: 50 }),
-    row({ journeyId: 'j3', addetto: 'Carla', valore: 30 }),
+    row({ journeyId: 'j1', addetto: 'Anna', valore: 500 }),
+    row({ journeyId: 'j2', addetto: 'Bruno', valore: 5 }),
+    row({ journeyId: 'j2', addetto: 'Bruno', valore: 5 }),
+    row({ journeyId: 'j3', addetto: 'Bruno', valore: 5 }),
+    row({ journeyId: 'j4', addetto: 'Carla', valore: 10 }),
+    row({ journeyId: 'j4', addetto: 'Carla', valore: 10 }),
   ];
   const g = aggregateReport(rows, byAddetto);
   assert.deepEqual(g.map((x) => x.label), ['Bruno', 'Carla', 'Anna']);
-  assert.deepEqual(g.map((x) => x.valore), [50, 30, 5]);
+  assert.deepEqual(g.map((x) => x.contratti), [3, 2, 1]);
 });
 
 // ===========================================================================
-// aggregateReport — tie-break: a parità di valore ordina per contratti↓,
+// aggregateReport — tie-break: a parità di contratti ordina per attivati↓,
 // poi per label (it).
 // ===========================================================================
-test('aggregateReport: tie-break su contratti poi label', () => {
+test('aggregateReport: tie-break su attivati poi label', () => {
   const rows = [
-    // Beta: valore 10, 1 contratto
-    row({ journeyId: 'b1', addetto: 'Beta', valore: 10 }),
-    // Alfa: valore 10, 2 contratti => prima di Beta (più contratti)
-    row({ journeyId: 'a1', addetto: 'Alfa', valore: 5 }),
-    row({ journeyId: 'a2', addetto: 'Alfa', valore: 5 }),
-    // Gamma: valore 10, 1 contratto => dopo Beta? stesso valore+contratti => label
-    row({ journeyId: 'g1', addetto: 'Gamma', valore: 10 }),
+    // Beta: 2 contratti, 1 attivo
+    row({ journeyId: 'b1', addetto: 'Beta', state: 'attivato' }),
+    row({ journeyId: 'b1', addetto: 'Beta', state: 'ko' }),
+    // Alfa: 2 contratti, 2 attivi => prima di Beta (più attivi)
+    row({ journeyId: 'a1', addetto: 'Alfa', state: 'attivato' }),
+    row({ journeyId: 'a2', addetto: 'Alfa', state: 'pagato' }),
+    // Gamma: 2 contratti, 1 attivo => stessi contratti+attivi di Beta => label
+    row({ journeyId: 'g1', addetto: 'Gamma', state: 'attivato' }),
+    row({ journeyId: 'g1', addetto: 'Gamma', state: 'ko' }),
   ];
   const g = aggregateReport(rows, byAddetto);
-  // tutti valore 10. Alfa ha 2 contratti => primo. Beta e Gamma 1 contratto,
+  // tutti 2 contratti. Alfa ha 2 attivi => primo. Beta e Gamma 1 attivo,
   // ordinati per label: Beta < Gamma.
   assert.deepEqual(g.map((x) => x.label), ['Alfa', 'Beta', 'Gamma']);
 });

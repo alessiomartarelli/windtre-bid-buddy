@@ -448,6 +448,24 @@ test('scenario 3: admin sees the Dettaglio report rows and the dimension switche
     // Default dim = "negozio": una riga per PDV. Verifica i valori di Mario.
     const milanoReportRow = page.getByTestId(`row-report-${MARIO_PDV}`);
     await milanoReportRow.waitFor({ state: 'visible', timeout: 15000 });
+    // Card riepilogative: solo Clienti, Contratti e Contratti attivi (nessun Valore totale).
+    await page.getByTestId('card-report-total-clienti').waitFor({ state: 'visible', timeout: 10000 });
+    await page.getByTestId('card-report-total-contratti').waitFor({ state: 'visible', timeout: 10000 });
+    await page.getByTestId('card-report-total-attivati').waitFor({ state: 'visible', timeout: 10000 });
+    assert.equal(
+      await page.getByTestId('card-report-total-valore').count(),
+      0, 'Valore totale KPI card must not be rendered in Dettaglio',
+    );
+    assert.equal(
+      await page.getByTestId(`text-report-valore-${MARIO_PDV}`).count(),
+      0, 'Valore cell must not be rendered in Dettaglio rows',
+    );
+    const dettaglioHeaders = await milanoReportRow.locator('xpath=ancestor::table[1]//thead//th').allInnerTexts();
+    assert.deepEqual(
+      dettaglioHeaders.map((h) => h.trim()),
+      ['PDV origine', 'Clienti', 'Contratti', 'Attivi'],
+      'Dettaglio table must have exactly 4 columns without Valore',
+    );
     assert.equal(
       (await page.getByTestId(`text-report-label-${MARIO_PDV}`).innerText()).trim(),
       MARIO_PDV, 'Milano report row shows the PDV label',
@@ -988,6 +1006,7 @@ test('scenario 9: the gettone trigger floor is enforced for operators too', asyn
       addetto: PRE_ADDETTO,
       pdv: MARIO_PDV,
       openedAt: '2026-06-01', // attivazione SIM PRIMA del trigger => floored out
+      dataInserimento: '2026-06-01',
       items: [
         { driver: 'mobile', state: 'inserito' },
         { driver: 'energia', state: 'inserito', importo: '30.00' },
@@ -999,6 +1018,7 @@ test('scenario 9: the gettone trigger floor is enforced for operators too', asyn
       addetto: POST_ADDETTO,
       pdv: LUIGI_PDV,
       openedAt: '2026-06-20', // attivazione SIM DOPO il trigger => in cohort
+      dataInserimento: '2026-06-20',
       items: [
         { driver: 'mobile', state: 'inserito' },
         { driver: 'energia', state: 'inserito', importo: '30.00' },

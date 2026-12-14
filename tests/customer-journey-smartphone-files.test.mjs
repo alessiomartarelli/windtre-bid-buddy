@@ -99,7 +99,7 @@ test('actual smartphone PDF/XLSX downloads preserve provenance, ICCIDs and amoun
   }
 
   const workbook = XLSX.read(await readFile(path.join(output, 'smartphones.xlsx')), { type: 'buffer' });
-  assert.deepEqual(workbook.SheetNames, ['Driver', 'Contratti', 'Gettoni']);
+  assert.deepEqual(workbook.SheetNames, ['Driver', 'Negozi e KPI', 'Contratti', 'Gettoni']);
   const sheet = workbook.Sheets.Contratti;
   const rows = XLSX.utils.sheet_to_json(sheet, { header: 1, defval: '' });
   assert.deepEqual(rows[0], contractsHead());

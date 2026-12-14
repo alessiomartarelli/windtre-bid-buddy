@@ -1070,19 +1070,17 @@ export default function CustomerJourneyPage() {
   const reportTotals = useMemo(() => reportFiltered.reduce(
     (acc, r) => {
       acc.contratti += 1;
-      acc.valore += r.valore;
       acc.journeys.add(r.journeyId);
       if (isCjItemActive(r)) acc.attivati += 1;
       return acc;
     },
-    { contratti: 0, valore: 0, attivati: 0, journeys: new Set<string>() },
+    { contratti: 0, attivati: 0, journeys: new Set<string>() },
   ), [reportFiltered]);
   // Totali in forma serializzabile per ReportView (riferimento stabile per memo).
   const reportTotalsView = useMemo(() => ({
     clienti: reportTotals.journeys.size,
     contratti: reportTotals.contratti,
     attivati: reportTotals.attivati,
-    valore: reportTotals.valore,
   }), [reportTotals]);
 
   // Analisi gettoni/fatturato (Task #192): dalle stesse righe filtrate
@@ -1974,9 +1972,6 @@ function ReportRow({ g }: { g: CjReportGroup }) {
       <TableCell className="text-right tabular-nums text-emerald-600 dark:text-emerald-400" data-testid={`text-report-attivati-${g.key}`}>
         {g.attivati}
       </TableCell>
-      <TableCell className="text-right tabular-nums font-semibold" data-testid={`text-report-valore-${g.key}`}>
-        {fmtEuro(g.valore)}
-      </TableCell>
     </TableRow>
   );
 }
@@ -2010,11 +2005,11 @@ function VirtualReportRows({ groups }: { groups: CjReportGroup[] }) {
     <>
       {/* sentinella a altezza 0 in cima: misura il top reale del corpo tabella */}
       <tr ref={sentinelRef} aria-hidden style={{ height: 0 }}>
-        <td style={{ padding: 0, border: 0 }} colSpan={5} />
+        <td style={{ padding: 0, border: 0 }} colSpan={4} />
       </tr>
       {paddingTop > 0 && (
         <tr aria-hidden>
-          <td style={{ height: paddingTop, padding: 0, border: 0 }} colSpan={5} />
+          <td style={{ height: paddingTop, padding: 0, border: 0 }} colSpan={4} />
         </tr>
       )}
       {items.map((vi) => (
@@ -2022,7 +2017,7 @@ function VirtualReportRows({ groups }: { groups: CjReportGroup[] }) {
       ))}
       {paddingBottom > 0 && (
         <tr aria-hidden>
-          <td style={{ height: paddingBottom, padding: 0, border: 0 }} colSpan={5} />
+          <td style={{ height: paddingBottom, padding: 0, border: 0 }} colSpan={4} />
         </tr>
       )}
     </>
@@ -2045,7 +2040,7 @@ function ReportViewImpl({
 }: {
   isLoading: boolean;
   groups: CjReportGroup[];
-  totals: { clienti: number; contratti: number; attivati: number; valore: number };
+  totals: { clienti: number; contratti: number; attivati: number };
   dim: ReportDim;
   onDimChange: (d: ReportDim) => void;
   pdvAttribution: "origine" | "destinazione";
@@ -2065,7 +2060,7 @@ function ReportViewImpl({
   return (
     <div className="space-y-4">
       {/* Card di riepilogo totali */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
         <Card data-testid="card-report-total-clienti">
           <CardContent className="py-4">
             <p className="text-xs text-muted-foreground">Clienti</p>
@@ -2087,14 +2082,6 @@ function ReportViewImpl({
             <p className="text-xs text-muted-foreground">Contratti attivi</p>
             <p className="text-2xl font-bold tabular-nums text-emerald-600 dark:text-emerald-400" data-testid="text-report-total-attivati">
               {totals.attivati}
-            </p>
-          </CardContent>
-        </Card>
-        <Card data-testid="card-report-total-valore">
-          <CardContent className="py-4">
-            <p className="text-xs text-muted-foreground">Valore totale</p>
-            <p className="text-2xl font-bold tabular-nums" data-testid="text-report-total-valore">
-              {fmtEuro(totals.valore)}
             </p>
           </CardContent>
         </Card>
@@ -2151,7 +2138,6 @@ function ReportViewImpl({
                   <TableHead className="text-right">Clienti</TableHead>
                   <TableHead className="text-right">Contratti</TableHead>
                   <TableHead className="text-right">Attivi</TableHead>
-                  <TableHead className="text-right">Valore</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>

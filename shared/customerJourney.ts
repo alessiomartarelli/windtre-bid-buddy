@@ -241,33 +241,31 @@ export interface CjReportGroup {
   clienti: number;
   contratti: number;
   attivati: number;
-  valore: number;
 }
 
 /**
  * Aggrega le righe item-level della reportistica lungo una dimensione scelta
  * dal chiamante (`keyFn`). `clienti` = journey distinte (Set su journeyId),
  * `contratti` = numero di item, `attivati` = item in uno stato attivo
- * (`isCjItemActive`), `valore` = somma degli importi. Ordina per valore
- * decrescente, poi contratti, poi label (it).
+ * (`isCjItemActive`). Ordina per contratti decrescente, poi attivati
+ * decrescente, poi label (it).
  */
 export function aggregateReport(
   rows: CjReportRow[],
   keyFn: (r: CjReportRow) => { key: string; label: string },
 ): CjReportGroup[] {
   const map = new Map<string, {
-    label: string; journeys: Set<string>; contratti: number; attivati: number; valore: number;
+    label: string; journeys: Set<string>; contratti: number; attivati: number;
   }>();
   for (const r of rows) {
     const { key, label } = keyFn(r);
     let e = map.get(key);
     if (!e) {
-      e = { label, journeys: new Set(), contratti: 0, attivati: 0, valore: 0 };
+      e = { label, journeys: new Set(), contratti: 0, attivati: 0 };
       map.set(key, e);
     }
     e.journeys.add(r.journeyId);
     e.contratti += 1;
-    e.valore += r.valore;
     if (isCjItemActive(r)) e.attivati += 1;
   }
   return Array.from(map.entries())
@@ -277,9 +275,8 @@ export function aggregateReport(
       clienti: e.journeys.size,
       contratti: e.contratti,
       attivati: e.attivati,
-      valore: e.valore,
     }))
-    .sort((a, b) => b.valore - a.valore || b.contratti - a.contratti || a.label.localeCompare(b.label, "it"));
+    .sort((a, b) => b.contratti - a.contratti || b.attivati - a.attivati || a.label.localeCompare(b.label, "it"));
 }
 
 // Esito del reconcile journey ⇐ vendite BiSuite. Oltre ai conteggi di journey
