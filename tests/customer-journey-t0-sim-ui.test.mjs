@@ -60,6 +60,10 @@ test('scheda cliente: T0 sulla riga Mobile di una vendita trigger multi-articolo
     const context = await newAuthedContext(browser, session);
     const page = await context.newPage();
     await page.goto(`${BASE}/customer-journey`, { waitUntil: 'networkidle' });
+    const resetDateBtn = page.getByTestId('button-schede-reset-date');
+    if (await resetDateBtn.isVisible().catch(() => false)) {
+      await resetDateBtn.click();
+    }
     await page.getByTestId(`card-journey-${journeyId}`).waitFor({ state: 'visible', timeout: 20000 });
     await page.getByTestId(`card-journey-${journeyId}`).click();
     await page.getByTestId('card-timeline').waitFor({ state: 'visible', timeout: 20000 });
@@ -156,6 +160,10 @@ async function runDirtyTriggerScenario({ via }) {
     const context = await newAuthedContext(browser, session);
     const page = await context.newPage();
     await page.goto(`${BASE}/customer-journey`, { waitUntil: 'networkidle' });
+    const resetDateBtn = page.getByTestId('button-schede-reset-date');
+    if (await resetDateBtn.isVisible().catch(() => false)) {
+      await resetDateBtn.click();
+    }
     await page.getByTestId(`card-journey-${journeyId}`).waitFor({ state: 'visible', timeout: 20000 });
     await page.getByTestId(`card-journey-${journeyId}`).click();
     await page.getByTestId('card-timeline').waitFor({ state: 'visible', timeout: 20000 });

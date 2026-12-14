@@ -44,7 +44,7 @@ import {
   buildGettoneJourneys, buildGettoneAuditDetails, filterGettoneByDate, filterGettoneByInsertDate,
   aggregateGettone, aggregateGettoneByPdv, gettoneTotals, sortGettoneGroups,
   crossSellPercentuali, gettoneDetailByKey, gettoneDetailByPdv,
-  cjJourneyReportRows,
+  cjJourneyReportRows, cjMonthDateRange,
 } from "@shared/customerJourney";
 import { CJ_ITEM_STATES, CJ_ECONOMIC_STATES } from "@shared/schema";
 import type { CustomerJourney, CustomerJourneyItem, CjItemState, CjEconomicState, CjDriver } from "@shared/schema";
@@ -644,11 +644,24 @@ export default function CustomerJourneyPage() {
     queryKey: ["/api/customer-journey-config"],
   });
 
+  // Sincronizza il mese di apertura journey e applica di default il filtro
+  // "Inserimento SIM dal–al" sullo stesso mese (senza sovrascrivere eventuali
+  // modifiche o azzeramenti manuali finché il mese configurato non cambia).
+  const lastSyncedTriggerMonthRef = useRef<string | null>(null);
   useEffect(() => {
     if (configQuery.data?.triggerDate) {
       // L'input <type="month"> vuole "YYYY-MM"; la config è salvata come
       // data completa "YYYY-MM-DD" (primo del mese), quindi tronchiamo.
-      setTriggerDateInput(configQuery.data.triggerDate.slice(0, 7));
+      const ym = configQuery.data.triggerDate.slice(0, 7);
+      setTriggerDateInput(ym);
+      if (lastSyncedTriggerMonthRef.current !== ym) {
+        lastSyncedTriggerMonthRef.current = ym;
+        const range = cjMonthDateRange(ym);
+        if (range) {
+          setDateFrom(range.from);
+          setDateTo(range.to);
+        }
+      }
     }
   }, [configQuery.data?.triggerDate]);
 
@@ -1361,7 +1374,18 @@ export default function CustomerJourneyPage() {
                         id="cj-trigger-date"
                         type="month"
                         value={triggerDateInput}
-                        onChange={(e) => setTriggerDateInput(e.target.value)}
+                        onChange={(e) => {
+                          const nextYm = e.target.value;
+                          setTriggerDateInput(nextYm);
+                          if (nextYm) {
+                            lastSyncedTriggerMonthRef.current = nextYm;
+                            const range = cjMonthDateRange(nextYm);
+                            if (range) {
+                              setDateFrom(range.from);
+                              setDateTo(range.to);
+                            }
+                          }
+                        }}
                         className="w-full sm:w-48"
                         data-testid="input-trigger-date"
                       />

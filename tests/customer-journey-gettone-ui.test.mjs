@@ -131,13 +131,19 @@ const MULTISTORE_MANUAL_DESTINATION = `DESTINAZIONE MANUALE ${crypto.randomBytes
 
 // Apre la pagina Customer Journey autenticata con il cookie di sessione e
 // naviga fino alla vista Analisi gettoni raggruppata per addetto.
-async function openAnalisiByAddetto(context) {
+async function openAnalisiByAddetto(context, { keepDefaultDate = false } = {}) {
   const page = await context.newPage();
   await page.goto(`${BASE}/customer-journey`, { waitUntil: 'networkidle' });
   // Reportistica -> Analisi gettoni -> raggruppa per Addetto.
   await page.getByTestId('tab-report').click();
   await page.getByTestId('button-report-tab-analisi').click();
   await page.getByTestId('button-gettone-dim-addetto').click();
+  if (!keepDefaultDate) {
+    const resetDateBtn = page.getByTestId('button-gettone-reset-date');
+    if (await resetDateBtn.isVisible().catch(() => false)) {
+      await resetDateBtn.click();
+    }
+  }
   return page;
 }
 
@@ -549,6 +555,10 @@ test('scenario 4: the shared store (PDV) filter narrows both the Dettaglio and g
     const context = await newAuthedContext(browser, session);
     const page = await context.newPage();
     await page.goto(`${BASE}/customer-journey`, { waitUntil: 'networkidle' });
+    const resetSchedeDate = page.getByTestId('button-schede-reset-date');
+    if (await resetSchedeDate.isVisible().catch(() => false)) {
+      await resetSchedeDate.click();
+    }
     await page.getByTestId('tab-report').click();
     await page.getByTestId('button-report-tab-dettaglio').click();
 
@@ -669,9 +679,28 @@ test('scenario 5: the SIM-insertion date range filter narrows the gettone cohort
     });
 
     const context = await newAuthedContext(browser, session);
-    const page = await openAnalisiByAddetto(context);
+    const page = await openAnalisiByAddetto(context, { keepDefaultDate: true });
 
-    // Senza filtro entrambe le coorti sono presenti.
+    // Con triggerDate = 2026-01-01, il filtro "Inserimento SIM dal–al" parte
+    // di default su 2026-01-01..2026-01-31: solo Luigi (gennaio) è visibile.
+    assert.equal(await page.getByTestId('input-gettone-date-from').inputValue(), '2026-01-01');
+    assert.equal(await page.getByTestId('input-gettone-date-to').inputValue(), '2026-01-31');
+    await page.getByTestId(`row-gettone-${LUIGI_ADDETTO}`).waitFor({ state: 'visible', timeout: 15000 });
+    assert.equal(
+      await page.getByTestId(`row-gettone-${MARIO_ADDETTO}`).count(),
+      0, 'Mario (Mar) must be excluded by the default Jan trigger-month range',
+    );
+
+    // Selezionando un altro mese in "Mese di apertura journey" (2026-03), il
+    // filtro Inserimento SIM dal–al si allinea al 01/03..31/03 (solo Mario).
+    await page.getByTestId('input-trigger-date').fill('2026-03');
+    assert.equal(await page.getByTestId('input-gettone-date-from').inputValue(), '2026-03-01');
+    assert.equal(await page.getByTestId('input-gettone-date-to').inputValue(), '2026-03-31');
+    await page.getByTestId(`row-gettone-${MARIO_ADDETTO}`).waitFor({ state: 'visible', timeout: 15000 });
+    await page.getByTestId(`row-gettone-${LUIGI_ADDETTO}`).waitFor({ state: 'detached', timeout: 10000 });
+
+    // Azzerando le date, entrambe le coorti diventano visibili.
+    await page.getByTestId('button-gettone-reset-date').click();
     await page.getByTestId(`row-gettone-${MARIO_ADDETTO}`).waitFor({ state: 'visible', timeout: 15000 });
     await page.getByTestId(`row-gettone-${LUIGI_ADDETTO}`).waitFor({ state: 'visible', timeout: 10000 });
 
@@ -1142,6 +1171,10 @@ test('scenario 10: shared filters stay independent and usable on mobile without 
     assert.ok(originTop < destinationTop && destinationTop < companyTop, 'shared filters must stack without overlapping on mobile');
 
     // Le Schede usano il PDV origine e la ragione sociale dedicata.
+    const resetDateBtn10 = page.getByTestId('button-schede-reset-date');
+    if (await resetDateBtn10.isVisible().catch(() => false)) {
+      await resetDateBtn10.click();
+    }
     await page.getByTestId(`card-journey-${marioId}`).waitFor({ state: 'visible', timeout: 15000 });
     await page.getByTestId(`card-journey-${luigiId}`).waitFor({ state: 'visible', timeout: 10000 });
     const marioMobileItem = await pool.query(

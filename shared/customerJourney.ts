@@ -1828,3 +1828,23 @@ export function formatCjT0ShiftMessage(a: CjT0ShiftAlert): string {
 }
 
 export const CJ_T0_SHIFT_PCT = 0.05;
+
+/**
+ * Dato un mese "YYYY-MM" (o una data "YYYY-MM-DD" da cui si estrae il mese),
+ * restituisce l'intervallo { from, to } dal primo all'ultimo giorno solare
+ * del mese (inclusi anni bisestili). Ritorna null se l'input non è valido.
+ */
+export function cjMonthDateRange(ymOrDate: string | null | undefined): { from: string; to: string } | null {
+  if (!ymOrDate) return null;
+  const m = /^(\d{4})-(\d{2})(?:-\d{2})?$/.exec(ymOrDate.trim());
+  if (!m) return null;
+  const year = Number(m[1]);
+  const month = Number(m[2]);
+  if (month < 1 || month > 12) return null;
+  const lastDay = new Date(Date.UTC(year, month, 0)).getUTCDate();
+  return {
+    from: `${m[1]}-${m[2]}-01`,
+    to: `${m[1]}-${m[2]}-${String(lastDay).padStart(2, "0")}`,
+  };
+}
+
