@@ -1,6 +1,6 @@
 import { db } from "./db";
 import { profiles, organizations, brands, organizationBrands, type Brand, type InsertBrand, preventivi, organizationConfig, organizationConfigHistory, type OrganizationConfigHistory, passwordResetTokens, pdvConfigurations, systemConfig, bisuiteSales, garaConfig, garaConfigHistory, type GaraConfigHistory, telegramReportSends, drmsUploads, ricaricheAnalysisReports, dtsLeads, incentivazioneConfig, incentivazioneValenze, bisuiteSyncNotifications, cjDrmsOutcomeRuns, type CjDrmsOutcomeRun, finplanData, customerJourneys, customerJourneyItems, plafondRicaricheOps, type PlafondRicaricheOp, type InsertPlafondRicaricheOp, type Profile, type Organization, type Preventivo, type OrganizationConfig, type PasswordResetToken, type PdvConfiguration, type InsertPdvConfiguration, type InsertProfile, type InsertOrganization, type InsertPreventivo, type SystemConfig, type BisuiteSale, type InsertBisuiteSale, type GaraConfig, type DrmsUpload, type InsertDrmsUpload, type RicaricheAnalysisReport, type InsertRicaricheAnalysisReport, type DtsLeadRow, type InsertDtsLeadRow, type IncentivazioneConfigRow, type IncentivazioneValenze, type InsertIncentivazioneValenze, type BisuiteSyncNotification, type InsertBisuiteSyncNotification, type FinplanData, type CustomerJourney, type CustomerJourneyItem, type InsertCustomerJourneyItem, type CjItemState, type CjEconomicState, type CjDriver, CJ_ECONOMIC_STATES } from "@shared/schema";
-import { eq, desc, asc, and, isNull, isNotNull, lt, gte, lte, inArray, sql } from "drizzle-orm";
+import { eq, desc, asc, and, isNull, isNotNull, lt, gt, gte, lte, inArray, sql } from "drizzle-orm";
 import { MOBILE_CATEGORIES, CJ_NO_DESTINATION_FILTER_VALUE, driverFromCategory, isCjMobileEligible, cjT0Month, energiaSubtype, parseVenditaInfo, summarizeDrivers, summarizeDriversWithPhase, suggestRagioneSocialeFromEmail, type CjDriverSummary, type CjReportRow, type CjJourneyFacets, type CjReconcileResult } from "@shared/customerJourney";
 import { computeDrmsOutcomes, applyOutcomeToState, DRMS_OUTCOME_FIELD_KEYS, type DrmsOutcomeRow, type DrmsOutcomeItem, type DrmsOutcomeSummary } from "@shared/customerJourneyDrms";
 import type { CjCohortData, CjCohortRow } from "@shared/customerJourneyCohorts";
@@ -2350,8 +2350,6 @@ export class DatabaseStorage implements IStorage {
       .from(bisuiteSales)
       .where(eq(bisuiteSales.organizationId, orgId));
     const salesSnapshotAt = syncRow?.last ? new Date(syncRow.last) : null;
-    const sales = await tx.select().from(bisuiteSales)
-      .where(eq(bisuiteSales.organizationId, orgId));
     // Scarti visibili: vendite senza CF/P.IVA non possono essere agganciate a
     // nessun cliente. Contiamo separatamente quelle che contengono almeno un
     // articolo di una pista tracciata (le uniche che avrebbero prodotto un
@@ -2373,152 +2371,186 @@ export class DatabaseStorage implements IStorage {
     };
     const byCustomer = new Map<string, Candidate>();
 
-    for (const sale of sales) {
-      const raw: any = sale.rawData || {};
-      const cliente: any = raw.cliente || {};
-      const cf = String(cliente.codiceFiscale || "").toUpperCase().trim();
-      const piva = String(cliente.piva || "").toUpperCase().trim();
-      const tipo = String(cliente.clienteTipo || "").toUpperCase().trim();
-      const isAzienda = tipo === "GIURIDICA" || tipo === "PROFESSIONISTA";
-      let customerKey = "";
-      let customerType = "privato";
-      if (isAzienda && piva) { customerKey = piva; customerType = "azienda"; }
-      else if (cf) { customerKey = cf; customerType = "privato"; }
-      else if (piva) { customerKey = piva; customerType = "azienda"; }
-      else {
-        // cliente non identificabile: impossibile collegare
-        skippedNoIdentity += 1;
-        const arts: any[] = Array.isArray(raw.articoli) ? raw.articoli : [];
-        if (arts.some((a) => driverFromCategory(a?.categoria?.nome ?? null) != null)) {
-          skippedNoIdentityWithDriver += 1;
-        }
-        continue;
-      }
+    // Lettura paginata per keyset su (organization_id, bisuite_id) con proiezione
+    // dei soli sotto-campi JSONB usati dal reconcile: evita di caricare in RAM
+    // centinaia di MB di raw_data in un colpo solo (su org con ~100k vendite
+    // sforava max_memory_restart di PM2 causando 502 Bad Gateway).
+    const SALES_BATCH_SIZE = 2000;
+    let lastBisuiteId: number | null = null;
+    while (true) {
+      const salesBatch = await tx
+        .select({
+          id: bisuiteSales.id,
+          bisuiteId: bisuiteSales.bisuiteId,
+          dataVendita: bisuiteSales.dataVendita,
+          stato: bisuiteSales.stato,
+          nomeAddetto: bisuiteSales.nomeAddetto,
+          nomeNegozio: bisuiteSales.nomeNegozio,
+          cliente: sql<any>`${bisuiteSales.rawData}->'cliente'`,
+          articoli: sql<any>`${bisuiteSales.rawData}->'articoli'`,
+          addettoNominativo: sql<string | null>`${bisuiteSales.rawData}->'addetto'->>'nominativo'`,
+          attivitaNominativo: sql<string | null>`${bisuiteSales.rawData}->'attivita'->>'nominativo'`,
+          importoScontrino: sql<string | null>`${bisuiteSales.rawData}->>'importoScontrino'`,
+        })
+        .from(bisuiteSales)
+        .where(
+          lastBisuiteId !== null
+            ? and(eq(bisuiteSales.organizationId, orgId), gt(bisuiteSales.bisuiteId, lastBisuiteId))
+            : eq(bisuiteSales.organizationId, orgId),
+        )
+        .orderBy(asc(bisuiteSales.bisuiteId))
+        .limit(SALES_BATCH_SIZE);
 
-      // BiSuite non fornisce la ragione sociale del cliente in modo
-      // strutturato (i campi cliente.ragioneSociale/denominazione sono vuoti
-      // o stringhe vuote; il top-level rawData.ragioneSociale è quello del
-      // dealer, non del cliente). Per i business proponiamo un suggerimento
-      // ricavato dalla parte locale dell'email, che l'operatore può correggere
-      // a mano. Normalizziamo i campi testuali: blank/whitespace ⇒ null, così
-      // una stringa vuota non blocca il fallback all'email.
-      const normStr = (v: unknown): string | null =>
-        typeof v === "string" && v.trim() !== "" ? v.trim() : null;
-      const ragioneSocialeSuggerita = customerType === "azienda"
-        ? (normStr(cliente.ragioneSociale) ?? normStr(cliente.denominazione)
-            ?? suggestRagioneSocialeFromEmail(cliente.email))
-        : (normStr(cliente.ragioneSociale) ?? normStr(cliente.denominazione));
+      if (salesBatch.length === 0) break;
+      lastBisuiteId = salesBatch[salesBatch.length - 1].bisuiteId;
 
-      const anag: Anag = {
-        customerKey, customerType,
-        nome: cliente.nome ?? null,
-        cognome: cliente.cognome ?? null,
-        ragioneSociale: ragioneSocialeSuggerita,
-        nominativo: cliente.nominativo ?? cliente.denominazione ?? cliente.ragioneSociale ?? null,
-        telefono: cliente.tel1 ?? cliente.tel2 ?? null,
-        codiceCliente: cliente.codiceEsterno != null ? String(cliente.codiceEsterno) : null,
-      };
-
-      // L'addetto vendita è per-vendita, non è un campo anagrafico del cliente.
-      const saleAddetto: string | null = raw.addetto?.nominativo ?? sale.nomeAddetto ?? null;
-
-      let cand = byCustomer.get(customerKey);
-      if (!cand) {
-        cand = { anag, hasTrigger: false, triggerSaleId: null, triggerBisuiteId: null, openedAt: null, items: [] };
-        byCustomer.set(customerKey, cand);
-      } else {
-        // mantieni l'anagrafica più completa
-        cand.anag = { ...cand.anag, ...Object.fromEntries(Object.entries(anag).filter(([, v]) => v != null && v !== "")) } as Anag;
-      }
-
-      const saleDate: Date | null = sale.dataVendita ?? null;
-      const stato = String(sale.stato || "").toUpperCase();
-      // Un contratto semplicemente letto dalle vendite BiSuite parte da
-      // "inserito", il primo stato del processo di tracking: l'avanzamento
-      // (in_lavorazione/attivato/pagato/...) è gestito a mano dall'operatore.
-      // Le SIM annullate nelle vendite non appartengono alla CJ, neppure
-      // come cadute: sono diverse dalle perdite economiche DRMS/manuali.
-      // Per gli altri driver resta invariata la gestione dell'annullamento.
-      const isAnnullata = stato.includes("ANNULL");
-      const autoState: CjItemState = "inserito";
-      const autoEconomicState: CjEconomicState | null = isAnnullata ? "annullato" : null;
-
-      const articoli: any[] = Array.isArray(raw.articoli) ? [...raw.articoli].sort((a, b) => Number(a?.id) - Number(b?.id)) : [];
-      for (const art of articoli) {
-        const categoria = art?.categoria?.nome ?? null;
-        const tipologia = art?.tipologia?.nome ?? null;
-        const driver = driverFromCategory(categoria);
-        if (!driver) continue;
-        if (driver === "mobile" && isAnnullata) continue;
-
-        // Trigger journey: nuova attivazione mobile dalla data configurata.
-        if (driver === "mobile" && isCjMobileEligible({ categoria, tipologia, descrizione: art?.descrizione })
-            && !isAnnullata && saleDate && saleDate >= triggerDate) {
-          // Tie-break deterministico a parità di data (l'ordine di lettura
-          // delle vendite non è garantito): vince il bisuiteId più basso.
-          const candBid = sale.bisuiteId ?? Number.MAX_SAFE_INTEGER;
-          const curBid = cand.triggerBisuiteId ?? Number.MAX_SAFE_INTEGER;
-          const earlier = !!cand.openedAt && (
-            saleDate.getTime() < cand.openedAt.getTime() ||
-            (saleDate.getTime() === cand.openedAt.getTime() && candBid < curBid)
-          );
-          if (!cand.hasTrigger || earlier) {
-            cand.hasTrigger = true;
-            cand.triggerSaleId = sale.id;
-            cand.triggerBisuiteId = sale.bisuiteId ?? null;
-            cand.openedAt = saleDate;
+      for (const sale of salesBatch) {
+        const cliente: any = sale.cliente || {};
+        const cf = String(cliente.codiceFiscale || "").toUpperCase().trim();
+        const piva = String(cliente.piva || "").toUpperCase().trim();
+        const tipo = String(cliente.clienteTipo || "").toUpperCase().trim();
+        const isAzienda = tipo === "GIURIDICA" || tipo === "PROFESSIONISTA";
+        let customerKey = "";
+        let customerType = "privato";
+        if (isAzienda && piva) { customerKey = piva; customerType = "azienda"; }
+        else if (cf) { customerKey = cf; customerType = "privato"; }
+        else if (piva) { customerKey = piva; customerType = "azienda"; }
+        else {
+          // cliente non identificabile: impossibile collegare
+          skippedNoIdentity += 1;
+          const arts: any[] = Array.isArray(sale.articoli) ? sale.articoli : [];
+          if (arts.some((a) => driverFromCategory(a?.categoria?.nome ?? null) != null)) {
+            skippedNoIdentityWithDriver += 1;
           }
+          continue;
         }
 
-        const dett: any = art?.dettaglio || {};
-        const parsed = parseVenditaInfo(dett);
-        const sub = energiaSubtype(tipologia);
-        let pod: string | null = null;
-        let pdr: string | null = null;
-        if (parsed.podPdr) {
-          if (sub === "gas") pdr = parsed.podPdr;
-          else if (sub === "luce") pod = parsed.podPdr;
-          else pod = parsed.podPdr;
-        }
-        const modVendita = dett.tipologiaVendita ?? null;
-        const isFinanziamento = String(modVendita || "").toUpperCase().includes("FINANZIAMENTO");
+        // BiSuite non fornisce la ragione sociale del cliente in modo
+        // strutturato (i campi cliente.ragioneSociale/denominazione sono vuoti
+        // o stringhe vuote; il top-level rawData.ragioneSociale è quello del
+        // dealer, non del cliente). Per i business proponiamo un suggerimento
+        // ricavato dalla parte locale dell'email, che l'operatore può correggere
+        // a mano. Normalizziamo i campi testuali: blank/whitespace ⇒ null, così
+        // una stringa vuota non blocca il fallback all'email.
+        const normStr = (v: unknown): string | null =>
+          typeof v === "string" && v.trim() !== "" ? v.trim() : null;
+        const ragioneSocialeSuggerita = customerType === "azienda"
+          ? (normStr(cliente.ragioneSociale) ?? normStr(cliente.denominazione)
+              ?? suggestRagioneSocialeFromEmail(cliente.email))
+          : (normStr(cliente.ragioneSociale) ?? normStr(cliente.denominazione));
 
-        cand.items.push({
-          journeyId: "", // riempito dopo aver creato/recuperato la journey
-          organizationId: orgId,
-          driver,
-          bisuiteSaleId: sale.id,
-          bisuiteId: sale.bisuiteId ?? null,
-          bisuiteArticleId: art?.id != null ? Number(art.id) : null,
-          iccid: parsed.iccid ?? null,
+        const anag: Anag = {
+          customerKey, customerType,
           nome: cliente.nome ?? null,
           cognome: cliente.cognome ?? null,
-          cf: cf || null,
-          piva: piva || null,
-          telefono: cliente.tel1 ?? null,
-          codiceCliente: anag.codiceCliente,
-          codiceContratto: parsed.codiceContratto ?? null,
-          categoria,
-          tipologia,
-          descrizione: art?.descrizione ?? null,
-          canone: dett.canone != null ? String(dett.canone) : null,
-          dataInserimento: saleDate,
-          dataAttivazione: null,
-          addetto: saleAddetto,
-          pdvOrigine: raw.attivita?.nominativo ?? sale.nomeNegozio ?? null,
-          pdvDestinazione: null,
-          pod, pdr,
-          imei: parsed.imei ?? null,
-          importo: dett.prezzo != null ? String(dett.prezzo) : (raw.importoScontrino != null ? String(raw.importoScontrino) : null),
-          // RATA non è disponibile da BiSuite: `importoFinanziato` è il valore
-          // totale finanziato del prodotto, NON la rata mensile. Lasciamo il
-          // campo vuoto (solo-manuale, come DATA ATTIVAZIONE e PDV DESTINAZIONE).
-          rata: null,
-          modVendita,
-          state: autoState,
-          economicState: autoEconomicState,
-        });
+          ragioneSociale: ragioneSocialeSuggerita,
+          nominativo: cliente.nominativo ?? cliente.denominazione ?? cliente.ragioneSociale ?? null,
+          telefono: cliente.tel1 ?? cliente.tel2 ?? null,
+          codiceCliente: cliente.codiceEsterno != null ? String(cliente.codiceEsterno) : null,
+        };
+
+        // L'addetto vendita è per-vendita, non è un campo anagrafico del cliente.
+        const saleAddetto: string | null = sale.addettoNominativo ?? sale.nomeAddetto ?? null;
+
+        let cand = byCustomer.get(customerKey);
+        if (!cand) {
+          cand = { anag, hasTrigger: false, triggerSaleId: null, triggerBisuiteId: null, openedAt: null, items: [] };
+          byCustomer.set(customerKey, cand);
+        } else {
+          // mantieni l'anagrafica più completa
+          cand.anag = { ...cand.anag, ...Object.fromEntries(Object.entries(anag).filter(([, v]) => v != null && v !== "")) } as Anag;
+        }
+
+        const saleDate: Date | null = sale.dataVendita ?? null;
+        const stato = String(sale.stato || "").toUpperCase();
+        // Un contratto semplicemente letto dalle vendite BiSuite parte da
+        // "inserito", il primo stato del processo di tracking: l'avanzamento
+        // (in_lavorazione/attivato/pagato/...) è gestito a mano dall'operatore.
+        // Le SIM annullate nelle vendite non appartengono alla CJ, neppure
+        // come cadute: sono diverse dalle perdite economiche DRMS/manuali.
+        // Per gli altri driver resta invariata la gestione dell'annullamento.
+        const isAnnullata = stato.includes("ANNULL");
+        const autoState: CjItemState = "inserito";
+        const autoEconomicState: CjEconomicState | null = isAnnullata ? "annullato" : null;
+
+        const articoli: any[] = Array.isArray(sale.articoli) ? [...sale.articoli].sort((a, b) => Number(a?.id) - Number(b?.id)) : [];
+        for (const art of articoli) {
+          const categoria = art?.categoria?.nome ?? null;
+          const tipologia = art?.tipologia?.nome ?? null;
+          const driver = driverFromCategory(categoria);
+          if (!driver) continue;
+          if (driver === "mobile" && isAnnullata) continue;
+
+          // Trigger journey: nuova attivazione mobile dalla data configurata.
+          if (driver === "mobile" && isCjMobileEligible({ categoria, tipologia, descrizione: art?.descrizione })
+              && !isAnnullata && saleDate && saleDate >= triggerDate) {
+            // Tie-break deterministico a parità di data (l'ordine di lettura
+            // delle vendite non è garantito): vince il bisuiteId più basso.
+            const candBid = sale.bisuiteId ?? Number.MAX_SAFE_INTEGER;
+            const curBid = cand.triggerBisuiteId ?? Number.MAX_SAFE_INTEGER;
+            const earlier = !!cand.openedAt && (
+              saleDate.getTime() < cand.openedAt.getTime() ||
+              (saleDate.getTime() === cand.openedAt.getTime() && candBid < curBid)
+            );
+            if (!cand.hasTrigger || earlier) {
+              cand.hasTrigger = true;
+              cand.triggerSaleId = sale.id;
+              cand.triggerBisuiteId = sale.bisuiteId ?? null;
+              cand.openedAt = saleDate;
+            }
+          }
+
+          const dett: any = art?.dettaglio || {};
+          const parsed = parseVenditaInfo(dett);
+          const sub = energiaSubtype(tipologia);
+          let pod: string | null = null;
+          let pdr: string | null = null;
+          if (parsed.podPdr) {
+            if (sub === "gas") pdr = parsed.podPdr;
+            else if (sub === "luce") pod = parsed.podPdr;
+            else pod = parsed.podPdr;
+          }
+          const modVendita = dett.tipologiaVendita ?? null;
+
+          cand.items.push({
+            journeyId: "", // riempito dopo aver creato/recuperato la journey
+            organizationId: orgId,
+            driver,
+            bisuiteSaleId: sale.id,
+            bisuiteId: sale.bisuiteId ?? null,
+            bisuiteArticleId: art?.id != null ? Number(art.id) : null,
+            iccid: parsed.iccid ?? null,
+            nome: cliente.nome ?? null,
+            cognome: cliente.cognome ?? null,
+            cf: cf || null,
+            piva: piva || null,
+            telefono: cliente.tel1 ?? null,
+            codiceCliente: anag.codiceCliente,
+            codiceContratto: parsed.codiceContratto ?? null,
+            categoria,
+            tipologia,
+            descrizione: art?.descrizione ?? null,
+            canone: dett.canone != null ? String(dett.canone) : null,
+            dataInserimento: saleDate,
+            dataAttivazione: null,
+            addetto: saleAddetto,
+            pdvOrigine: sale.attivitaNominativo ?? sale.nomeNegozio ?? null,
+            pdvDestinazione: null,
+            pod, pdr,
+            imei: parsed.imei ?? null,
+            importo: dett.prezzo != null ? String(dett.prezzo) : (sale.importoScontrino ?? null),
+            // RATA non è disponibile da BiSuite: `importoFinanziato` è il valore
+            // totale finanziato del prodotto, NON la rata mensile. Lasciamo il
+            // campo vuoto (solo-manuale, come DATA ATTIVAZIONE e PDV DESTINAZIONE).
+            rata: null,
+            modVendita,
+            state: autoState,
+            economicState: autoEconomicState,
+          });
+        }
       }
+
+      if (salesBatch.length < SALES_BATCH_SIZE) break;
     }
 
     // Upsert in BATCH invece di una query per journey + una per item: su org
@@ -2527,6 +2559,7 @@ export class DatabaseStorage implements IStorage {
     // della pagina). Raggruppiamo gli insert in chunk per non superare il
     // limite di parametri di Postgres (~65535).
     const candidates = Array.from(byCustomer.values()).filter((c) => c.hasTrigger);
+    byCustomer.clear();
     for (const cand of candidates) {
       const unique = new Map<string, InsertCustomerJourneyItem>();
       for (const it of cand.items) {
