@@ -42,7 +42,7 @@ import {
   CJ_NON_MOBILE_DRIVERS, matchesCjDriverFilter, nextCjDriverFilterMode, isCjDriverFilterActive,
   CJ_GETTONE_TABLE, CJ_MAX_PISTE,
   buildGettoneJourneys, buildGettoneAuditDetails, filterGettoneByDate, filterGettoneByInsertDate,
-  aggregateGettone, aggregateGettoneByPdv, gettoneTotals,
+  aggregateGettone, aggregateGettoneByPdv, gettoneTotals, sortGettoneGroups,
   crossSellPercentuali, gettoneDetailByKey, gettoneDetailByPdv,
   cjJourneyReportRows,
 } from "@shared/customerJourney";
@@ -52,6 +52,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import type {
   CjReportRow, CjReportGroup, CjListFilters, CjDriverFilter, CjDriverFilterMode,
   CjGettoneGroup, CjGettoneTotals, CjGettoneJourney, CjGettoneDetailRow,
+  CjGettoneSortKey, CjGettoneSortDir,
   CjDriverPhase, CjGettoneAuditCustomer,
 } from "@shared/customerJourney";
 import { cjUnqualifiedInsertDates, isCjJourneyQualified } from "@shared/customerJourneyMembership";
@@ -72,6 +73,7 @@ import { cjAppliedFilterMetadata, journeyGettoneRows } from "@shared/customerJou
 import CohortReport from "@/components/customer-journey/CohortReport";
 import SimDiagnostics from "@/components/customer-journey/SimDiagnostics";
 import ProductFilters from "@/components/customer-journey/ProductFilters";
+import GettoneSaturationView from "@/components/customer-journey/GettoneSaturationView";
 import {
   EMPTY_CJ_PRODUCT_FILTERS, cjProductJourneyIds, isCjProductFilterActive, type CjProductFilters,
 } from "@shared/customerJourneyProductFilters";
@@ -100,7 +102,7 @@ type SortDir = "asc" | "desc";
 type CjView = "schede" | "report";
 type ReportDim = "negozio" | "addetto" | "cliente";
 type ReportTab = "analisi" | "dettaglio" | "coorti";
-type GettoneDim = "negozio" | "addetto";
+type GettoneDim = "negozio" | "addetto" | "saturazione";
 type CjMembership = "active" | "inactive";
 
 const SORT_LABELS: Record<SortKey, string> = {
@@ -1101,25 +1103,27 @@ export default function CustomerJourneyPage() {
     () => gettoneTotals(gettoneJourneys, saturation, extraProdotti),
     [gettoneJourneys, saturation, extraProdotti],
   );
-  const gettoneKeyFn = useCallback(
-    (j: CjGettoneJourney) =>
-      gettoneDim === "negozio" ? (j.pdv || "—") : (j.addetto || "—"),
-    [gettoneDim],
+  const gettoneAddettoKeyFn = useCallback((j: CjGettoneJourney) => j.addetto || "—", []);
+  const gettoneGroupsByPdv = useMemo(
+    () => aggregateGettoneByPdv(gettoneJourneys, saturation, extraProdotti),
+    [gettoneJourneys, saturation, extraProdotti],
   );
-  const gettoneGroups = useMemo(() => gettoneDim === "negozio"
-    ? aggregateGettoneByPdv(gettoneJourneys, saturation, extraProdotti)
-    : aggregateGettone(
-        gettoneJourneys,
-        (j) => ({ key: gettoneKeyFn(j), label: j.addetto || "Senza addetto" }),
-        saturation,
-        extraProdotti,
-      ), [gettoneJourneys, gettoneKeyFn, gettoneDim, saturation, extraProdotti]);
+  const gettoneGroupsByAddetto = useMemo(
+    () => aggregateGettone(
+      gettoneJourneys,
+      (j) => ({ key: gettoneAddettoKeyFn(j), label: j.addetto || "Senza addetto" }),
+      saturation,
+      extraProdotti,
+    ),
+    [gettoneJourneys, gettoneAddettoKeyFn, saturation, extraProdotti],
+  );
+  const gettoneGroups = gettoneDim === "negozio" ? gettoneGroupsByPdv : gettoneGroupsByAddetto;
   // Dettaglio negozio item-level; addetto resta raggruppato per journey.
   const gettoneDetail = useMemo(
     () => gettoneDim === "negozio"
       ? gettoneDetailByPdv(gettoneJourneys)
-      : gettoneDetailByKey(gettoneJourneys, gettoneKeyFn),
-    [gettoneJourneys, gettoneKeyFn, gettoneDim],
+      : gettoneDetailByKey(gettoneJourneys, gettoneAddettoKeyFn),
+    [gettoneJourneys, gettoneAddettoKeyFn, gettoneDim],
   );
 
   const hasActiveFilters =
@@ -1803,6 +1807,8 @@ export default function CustomerJourneyPage() {
                     isLoading={reportQuery.isLoading}
                     totals={gettoneTot}
                     groups={gettoneGroups}
+                    pdvGroups={gettoneGroupsByPdv}
+                    addettoGroups={gettoneGroupsByAddetto}
                     detail={gettoneDetail}
                     dim={gettoneDim}
                     onDimChange={setGettoneDim}
@@ -2163,6 +2169,8 @@ function AnalisiViewImpl({
   isLoading,
   totals,
   groups,
+  pdvGroups,
+  addettoGroups,
   detail,
   dim,
   onDimChange,
@@ -2184,6 +2192,8 @@ function AnalisiViewImpl({
   isLoading: boolean;
   totals: CjGettoneTotals;
   groups: CjGettoneGroup[];
+  pdvGroups: CjGettoneGroup[];
+  addettoGroups: CjGettoneGroup[];
   detail: Map<string, CjGettoneDetailRow[]>;
   dim: GettoneDim;
   onDimChange: (d: GettoneDim) => void;
@@ -2205,6 +2215,12 @@ function AnalisiViewImpl({
   const [expanded, setExpanded] = useState<string | null>(null);
   const [detailMode, setDetailMode] = useState<"stimato" | "maturato" | null>(null);
   const [detailPage, setDetailPage] = useState(0);
+  const [sortKey, setSortKey] = useState<CjGettoneSortKey>("fatturato");
+  const [sortDir, setSortDir] = useState<CjGettoneSortDir>("desc");
+  const sortedGroups = useMemo(
+    () => sortGettoneGroups(groups, sortKey, sortDir),
+    [groups, sortKey, sortDir],
+  );
   const auditCustomers = useMemo(
     () => detailMode ? buildGettoneAuditDetails(diagnosticRows, diagnosticSelected) : [],
     [detailMode, diagnosticRows, diagnosticSelected],
@@ -2221,8 +2237,26 @@ function AnalisiViewImpl({
     );
   }
 
-  const dims: GettoneDim[] = ["negozio", "addetto"];
-  const dimLabel: Record<GettoneDim, string> = { negozio: "Negozio", addetto: "Addetto" };
+  const dims: GettoneDim[] = ["negozio", "addetto", "saturazione"];
+  const dimLabel: Record<GettoneDim, string> = {
+    negozio: "Negozio",
+    addetto: "Addetto",
+    saturazione: "Saturazione",
+  };
+  const toggleSort = (col: CjGettoneSortKey) => {
+    if (sortKey === col) {
+      setSortDir((prev) => (prev === "desc" ? "asc" : "desc"));
+    } else {
+      setSortKey(col);
+      setSortDir(col === "label" ? "asc" : "desc");
+    }
+  };
+  const renderSortIcon = (col: CjGettoneSortKey) => {
+    if (sortKey !== col) return <ArrowUpDown className="h-3.5 w-3.5 opacity-40 shrink-0" />;
+    return sortDir === "asc"
+      ? <ArrowUp className="h-3.5 w-3.5 shrink-0" />
+      : <ArrowDown className="h-3.5 w-3.5 shrink-0" />;
+  };
   const satOptions = [25, 50, 75, 100];
   const prodOptions = Array.from({ length: CJ_MAX_PISTE }, (_, i) => i + 1);
   const { conPct, senzaPct } = crossSellPercentuali(totals.clienti, totals.conProdotti);
@@ -2451,10 +2485,18 @@ function AnalisiViewImpl({
         )}
       </div>
 
-      {/* Tabella aggregata gettoni */}
+      {/* Tabella aggregata gettoni o vista dedicata Saturazione */}
+      {dim === "saturazione" ? (
+        <GettoneSaturationView
+          pdvGroups={pdvGroups}
+          addettoGroups={addettoGroups}
+          pdvAttribution={pdvAttribution}
+          onPdvAttributionChange={onPdvAttributionChange}
+        />
+      ) : (
       <Card>
         <CardContent className="p-0">
-          {groups.length === 0 ? (
+          {sortedGroups.length === 0 ? (
             <div className="py-12 text-center text-muted-foreground">
               <TrendingUp className="h-10 w-10 mx-auto mb-3 opacity-40" />
               <p className="font-medium">Nessun dato da mostrare</p>
@@ -2472,19 +2514,100 @@ function AnalisiViewImpl({
               <TableHeader>
                 <TableRow>
                   <TableHead className="w-8"></TableHead>
-                  <TableHead>{dim === "negozio"
-                    ? `PDV ${pdvAttribution === "origine" ? "origine" : "destinazione"}`
-                    : dimLabel[dim]}</TableHead>
-                  <TableHead className="text-right">SIM</TableHead>
-                  <TableHead className="text-right">Clienti</TableHead>
-                  <TableHead className="text-right">+prodotti</TableHead>
-                  <TableHead className="text-right">Stimato</TableHead>
-                  <TableHead className="text-right">Incl. presunti</TableHead>
-                  <TableHead className="text-right">Potenziale</TableHead>
+                  <TableHead aria-sort={sortKey === "label" ? (sortDir === "asc" ? "ascending" : "descending") : "none"}>
+                    <button
+                      type="button"
+                      className="inline-flex items-center gap-1 font-medium hover:text-foreground"
+                      onClick={() => toggleSort("label")}
+                      data-testid="button-gettone-sort-label"
+                    >
+                      {dim === "negozio"
+                        ? `PDV ${pdvAttribution === "origine" ? "origine" : "destinazione"}`
+                        : dimLabel[dim]}
+                      {renderSortIcon("label")}
+                    </button>
+                  </TableHead>
+                  <TableHead className="text-right" aria-sort={sortKey === "simAttivate" ? (sortDir === "asc" ? "ascending" : "descending") : "none"}>
+                    <button
+                      type="button"
+                      className="inline-flex items-center justify-end gap-1 font-medium hover:text-foreground ml-auto"
+                      onClick={() => toggleSort("simAttivate")}
+                      data-testid="button-gettone-sort-simAttivate"
+                    >
+                      SIM
+                      {renderSortIcon("simAttivate")}
+                    </button>
+                  </TableHead>
+                  <TableHead className="text-right" aria-sort={sortKey === "clienti" ? (sortDir === "asc" ? "ascending" : "descending") : "none"}>
+                    <button
+                      type="button"
+                      className="inline-flex items-center justify-end gap-1 font-medium hover:text-foreground ml-auto"
+                      onClick={() => toggleSort("clienti")}
+                      data-testid="button-gettone-sort-clienti"
+                    >
+                      Clienti
+                      {renderSortIcon("clienti")}
+                    </button>
+                  </TableHead>
+                  <TableHead className="text-right" aria-sort={sortKey === "conProdotti" ? (sortDir === "asc" ? "ascending" : "descending") : "none"}>
+                    <button
+                      type="button"
+                      className="inline-flex items-center justify-end gap-1 font-medium hover:text-foreground ml-auto"
+                      onClick={() => toggleSort("conProdotti")}
+                      data-testid="button-gettone-sort-conProdotti"
+                    >
+                      +prodotti
+                      {renderSortIcon("conProdotti")}
+                    </button>
+                  </TableHead>
+                  <TableHead className="text-right" aria-sort={sortKey === "fatturato" ? (sortDir === "asc" ? "ascending" : "descending") : "none"}>
+                    <button
+                      type="button"
+                      className="inline-flex items-center justify-end gap-1 font-medium hover:text-foreground ml-auto"
+                      onClick={() => toggleSort("fatturato")}
+                      data-testid="button-gettone-sort-fatturato"
+                    >
+                      Stimato
+                      {renderSortIcon("fatturato")}
+                    </button>
+                  </TableHead>
+                  <TableHead className="text-right" aria-sort={sortKey === "fatturatoMaturato" ? (sortDir === "asc" ? "ascending" : "descending") : "none"}>
+                    <button
+                      type="button"
+                      className="inline-flex items-center justify-end gap-1 font-medium hover:text-foreground ml-auto"
+                      onClick={() => toggleSort("fatturatoMaturato")}
+                      data-testid="button-gettone-sort-fatturatoMaturato"
+                    >
+                      Incl. presunti
+                      {renderSortIcon("fatturatoMaturato")}
+                    </button>
+                  </TableHead>
+                  <TableHead className="text-right" aria-sort={sortKey === "potenziale" ? (sortDir === "asc" ? "ascending" : "descending") : "none"}>
+                    <button
+                      type="button"
+                      className="inline-flex items-center justify-end gap-1 font-medium hover:text-foreground ml-auto"
+                      onClick={() => toggleSort("potenziale")}
+                      data-testid="button-gettone-sort-potenziale"
+                    >
+                      Potenziale
+                      {renderSortIcon("potenziale")}
+                    </button>
+                  </TableHead>
+                  <TableHead className="text-right" aria-sort={sortKey === "saturazionePotenzialePct" ? (sortDir === "asc" ? "ascending" : "descending") : "none"}>
+                    <button
+                      type="button"
+                      className="inline-flex items-center justify-end gap-1 font-medium hover:text-foreground ml-auto"
+                      onClick={() => toggleSort("saturazionePotenzialePct")}
+                      data-testid="button-gettone-sort-saturazionePotenzialePct"
+                    >
+                      Saturazione
+                      {renderSortIcon("saturazionePotenzialePct")}
+                    </button>
+                  </TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {groups.map((g) => {
+                {sortedGroups.map((g) => {
                   const isOpen = expanded === g.key;
                   const rows = detail.get(g.key) ?? [];
                   return (
@@ -2524,10 +2647,22 @@ function AnalisiViewImpl({
                       <TableCell className="text-right tabular-nums text-amber-600 dark:text-amber-400" data-testid={`text-gettone-potenziale-${g.key}`}>
                         {fmtEuro(g.potenziale)}
                       </TableCell>
+                      <TableCell className="text-right tabular-nums" data-testid={`text-gettone-saturazione-${g.key}`}>
+                        {g.saturazionePotenzialePct == null ? (
+                          <span className="text-muted-foreground">—</span>
+                        ) : (
+                          <>
+                            <span className="font-semibold">{fmtPct(g.saturazionePotenzialePct)}</span>
+                            <div className="text-[10px] font-normal text-muted-foreground">
+                              {g.gettoneBase === 0 ? "0 €" : fmtEuro(g.gettoneBase)} / {fmtEuro(g.potenzialeBaseTotale)}
+                            </div>
+                          </>
+                        )}
+                      </TableCell>
                     </TableRow>
                     {isOpen && (
                       <TableRow data-testid={`row-gettone-detail-${g.key}`}>
-                        <TableCell colSpan={8} className="bg-muted/40 p-0">
+                        <TableCell colSpan={9} className="bg-muted/40 p-0">
                           <div className="px-4 py-3">
                             <p className="text-xs font-medium text-muted-foreground mb-2">
                               {dim === "negozio"
@@ -2595,6 +2730,7 @@ function AnalisiViewImpl({
           )}
         </CardContent>
       </Card>
+      )}
 
       {/* Legenda scaglioni gettone */}
       <p className="text-xs text-muted-foreground">

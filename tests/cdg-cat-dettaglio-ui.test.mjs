@@ -57,8 +57,14 @@ async function openAndReadDialog(page, triggerTestId) {
 }
 
 async function closeDialog(page) {
+  const dialog = page.getByTestId('dialog-cat-dettaglio');
   await page.keyboard.press('Escape');
-  await page.getByTestId('dialog-cat-dettaglio').waitFor({ state: 'detached', timeout: 10000 });
+  try {
+    await dialog.waitFor({ state: 'detached', timeout: 3000 });
+  } catch {
+    await dialog.getByRole('button', { name: /close/i }).click();
+    await dialog.waitFor({ state: 'detached', timeout: 10000 });
+  }
 }
 
 test('drill-down categoria: righe e totale del dialog coerenti con l\'aggregato cliccato (competenza/cassa, mese/anno)', async () => {

@@ -34,6 +34,9 @@ const {
   aggregateGettone,
   aggregateGettoneByPdv,
   gettoneTotals,
+  sortGettoneGroups,
+  classifySaturationQuadrants,
+  CJ_SATURATION_QUADRANT_META,
   crossSellPercentuali,
   simSaturationPct,
   gettoneDetailByKey,
@@ -1245,4 +1248,148 @@ test('nextCjDriverFilterMode: cicla any → con → senza → any', () => {
   assert.equal(nextCjDriverFilterMode('any'), 'con');
   assert.equal(nextCjDriverFilterMode('con'), 'senza');
   assert.equal(nextCjDriverFilterMode('senza'), 'any');
+});
+
+// ===========================================================================
+// SATURAZIONE POTENZIALE, ORDINAMENTO MULTI-COLONNA E QUADRANTI (Task #703)
+// ===========================================================================
+test('aggregateGettone, aggregateGettoneByPdv e gettoneTotals calcolano potenzialeBaseTotale e saturazionePotenzialePct', () => {
+  const T0 = '2026-07-05T00:00:00.000Z';
+  const rows = [
+    // Anna / PDV A: 1 cliente con 2 piste => gettoneBase 30€, potenzialeBaseTotale 120€ => 25%
+    row({ journeyId: 'j1', addetto: 'Anna', pdv: 'PDV A', pdvOrigine: 'PDV A', driver: 'mobile', state: 'attivato', openedAt: T0, eventDate: T0, bisuiteSaleId: 's1', iccid: '8901' }),
+    row({ journeyId: 'j1', addetto: 'Anna', pdv: 'PDV A', pdvOrigine: 'PDV A', driver: 'fisso', state: 'attivato', openedAt: T0, eventDate: T0, bisuiteSaleId: 's1' }),
+    row({ journeyId: 'j1', addetto: 'Anna', pdv: 'PDV A', pdvOrigine: 'PDV A', driver: 'energia', state: 'attivato', openedAt: T0, eventDate: T0, bisuiteSaleId: 's1' }),
+    // Coppia extra venduta in PDV B (nessuna apertura base in PDV B)
+    row({ journeyId: 'j1', addetto: 'Anna', pdv: 'PDV B', pdvOrigine: 'PDV B', driver: 'mobile', state: 'attivato', openedAt: T0, eventDate: '2026-07-10T00:00:00.000Z', bisuiteSaleId: 's2', iccid: '8902' }),
+    row({ journeyId: 'j1', addetto: 'Anna', pdv: 'PDV B', pdvOrigine: 'PDV B', driver: 'telefono', state: 'attivato', openedAt: T0, eventDate: '2026-07-10T00:00:00.000Z', bisuiteSaleId: 's2', iccid: '8902', categoria: 'TELEFONIA', tipologia: 'SMARTPHONE' }),
+    // Bruno / PDV C: 1 cliente con 0 piste => gettoneBase 0€, potenzialeBaseTotale 120€ => 0%
+    row({ journeyId: 'j2', addetto: 'Bruno', pdv: 'PDV C', pdvOrigine: 'PDV C', driver: 'mobile', state: 'attivato', openedAt: T0, eventDate: T0, bisuiteSaleId: 's3', iccid: '8903' }),
+  ];
+
+  const journeys = buildGettoneJourneys(rows, 'origine');
+  const byAddetto = aggregateGettone(journeys, (j) => ({ key: j.addetto, label: j.addetto }), 50, 1);
+  const anna = byAddetto.find((g) => g.key === 'Anna');
+  const bruno = byAddetto.find((g) => g.key === 'Bruno');
+  assert.equal(anna.potenzialeBaseTotale, 120, 'indipendente dallo scenario simulato (50%, +1)');
+  assert.equal(anna.saturazionePotenzialePct, 25, '30 / 120 = 25%');
+  assert.equal(bruno.potenzialeBaseTotale, 120);
+  assert.equal(bruno.saturazionePotenzialePct, 0, '0 / 120 = 0%');
+
+  const byPdv = aggregateGettoneByPdv(journeys, 100);
+  const pdvA = byPdv.find((g) => g.key === 'PDV A');
+  const pdvB = byPdv.find((g) => g.key === 'PDV B');
+  assert.equal(pdvA.potenzialeBaseTotale, 120);
+  assert.equal(pdvA.saturazionePotenzialePct, 25);
+  assert.equal(pdvB.potenzialeBaseTotale, 0, 'PDV B ha solo coppia extra, nessuna apertura base');
+  assert.equal(pdvB.saturazionePotenzialePct, null, 'saturazione null se potenzialeBaseTotale === 0');
+
+  const totals = gettoneTotals(journeys, 100);
+  assert.equal(totals.potenzialeBaseTotale, 240);
+
+  const emptyTotals = gettoneTotals([], 100);
+  assert.equal(emptyTotals.potenzialeBaseTotale, 0);
+});
+
+test('sortGettoneGroups: ordina tutte le colonne asc/desc, lascia null in fondo e non muta input', () => {
+  const mk = (over) => ({
+    key: over.label,
+    label: over.label,
+    ramiSimAperti: over.clienti ?? 1,
+    simAttivate: over.simAttivate ?? 1,
+    clienti: over.clienti ?? 1,
+    conProdotti: over.conProdotti ?? 0,
+    fatturato: over.fatturato ?? 0,
+    fatturatoMaturato: over.fatturatoMaturato ?? 0,
+    potenziale: over.potenziale ?? 0,
+    potenzialeBaseTotale: over.potenzialeBaseTotale ?? 120,
+    saturazionePotenzialePct: over.saturazionePotenzialePct,
+    gettoneBase: over.gettoneBase ?? 0,
+    gettoneBaseMaturato: 0,
+    gettoneBaseEsplicito: 0,
+    gettoneBasePresunto: 0,
+    gettoneBaseConfermato: 0,
+    extraCoppie: 0,
+    extraStimato: 0,
+    extraMaturato: 0,
+    extraEsplicito: 0,
+    extraPresunto: 0,
+    extraConfermato: 0,
+  });
+
+  const groups = [
+    mk({ label: 'Carla', simAttivate: 2, clienti: 2, conProdotti: 2, fatturato: 100, fatturatoMaturato: 40, potenziale: 140, saturazionePotenzialePct: 41.67 }),
+    mk({ label: 'Anna', simAttivate: 5, clienti: 4, conProdotti: 1, fatturato: 20, fatturatoMaturato: 20, potenziale: 460, saturazionePotenzialePct: 4.17 }),
+    mk({ label: 'Bruno', simAttivate: 1, clienti: 1, conProdotti: 1, fatturato: 30, fatturatoMaturato: 0, potenziale: 90, saturazionePotenzialePct: 25 }),
+    mk({ label: 'Delta', simAttivate: 1, clienti: 1, conProdotti: 0, fatturato: 20, fatturatoMaturato: 20, potenziale: 0, potenzialeBaseTotale: 0, saturazionePotenzialePct: null }),
+  ];
+  const snapshot = groups.map((g) => g.label);
+
+  assert.deepEqual(sortGettoneGroups(groups, 'label', 'asc').map((g) => g.label), ['Anna', 'Bruno', 'Carla', 'Delta']);
+  assert.deepEqual(sortGettoneGroups(groups, 'label', 'desc').map((g) => g.label), ['Delta', 'Carla', 'Bruno', 'Anna']);
+  assert.deepEqual(sortGettoneGroups(groups, 'simAttivate', 'desc').map((g) => g.label), ['Anna', 'Carla', 'Bruno', 'Delta']);
+  assert.deepEqual(sortGettoneGroups(groups, 'clienti', 'asc').map((g) => g.label), ['Bruno', 'Delta', 'Carla', 'Anna']);
+  assert.deepEqual(sortGettoneGroups(groups, 'conProdotti', 'desc').map((g) => g.label), ['Carla', 'Bruno', 'Anna', 'Delta']);
+  assert.deepEqual(sortGettoneGroups(groups, 'fatturato', 'desc').map((g) => g.label), ['Carla', 'Bruno', 'Anna', 'Delta']);
+  assert.deepEqual(sortGettoneGroups(groups, 'fatturatoMaturato', 'desc').map((g) => g.label), ['Carla', 'Anna', 'Delta', 'Bruno']);
+  assert.deepEqual(sortGettoneGroups(groups, 'potenziale', 'desc').map((g) => g.label), ['Anna', 'Carla', 'Bruno', 'Delta']);
+  // Null resta in fondo sia in desc sia in asc.
+  assert.deepEqual(sortGettoneGroups(groups, 'saturazionePotenzialePct', 'desc').map((g) => g.label), ['Carla', 'Bruno', 'Anna', 'Delta']);
+  assert.deepEqual(sortGettoneGroups(groups, 'saturazionePotenzialePct', 'asc').map((g) => g.label), ['Anna', 'Bruno', 'Carla', 'Delta']);
+  // Input originale non mutato.
+  assert.deepEqual(groups.map((g) => g.label), snapshot);
+});
+
+test('classifySaturationQuadrants: assegna i 4 quadranti rispetto alle medie e separa i gruppi senza aperture base', () => {
+  const mk = (label, potenzialeBaseTotale, gettoneBase) => ({
+    key: label,
+    label,
+    potenzialeBaseTotale,
+    gettoneBase,
+    saturazionePotenzialePct: potenzialeBaseTotale > 0 ? (gettoneBase / potenzialeBaseTotale) * 100 : null,
+  });
+
+  // Medie dei 4 eleggibili:
+  // potenzialeBaseTotale: (600 + 120 + 600 + 120) / 4 = 360
+  // saturazionePct:       (50  + 50  + 10  + 10 ) / 4 = 30
+  const groups = [
+    mk('Top', 600, 300),        // 600 >= 360, 50% >= 30% => top_performer
+    mk('Efficiente', 120, 60),  // 120 <  360, 50% >= 30% => alta_efficienza
+    mk('Opportunita', 600, 60), // 600 >= 360, 10% <  30% => grande_opportunita
+    mk('Sviluppo', 120, 12),    // 120 <  360, 10% <  30% => da_sviluppare
+    mk('SoloExtra', 0, 0),      // escluso dal grafico
+  ];
+
+  const analysis = classifySaturationQuadrants(groups);
+  assert.equal(analysis.avgPotenzialeBase, 360);
+  assert.equal(analysis.avgSaturazionePct, 30);
+  assert.equal(analysis.points.length, 4);
+  assert.deepEqual(analysis.excludedWithoutBase.map((g) => g.label), ['SoloExtra']);
+  assert.deepEqual(
+    Object.fromEntries(analysis.points.map((p) => [p.group.label, p.quadrant])),
+    {
+      Top: 'top_performer',
+      Efficiente: 'alta_efficienza',
+      Opportunita: 'grande_opportunita',
+      Sviluppo: 'da_sviluppare',
+    },
+  );
+  assert.deepEqual(analysis.counts, {
+    top_performer: 1,
+    alta_efficienza: 1,
+    grande_opportunita: 1,
+    da_sviluppare: 1,
+  });
+  assert.equal(CJ_SATURATION_QUADRANT_META.top_performer.label, 'Top performer');
+
+  // Coorte vuota: nessuna divisione per zero
+  const empty = classifySaturationQuadrants([]);
+  assert.equal(empty.points.length, 0);
+  assert.equal(empty.avgPotenzialeBase, 0);
+  assert.equal(empty.avgSaturazionePct, 0);
+  assert.equal(empty.weightedSaturazionePct, null);
+
+  // Coorte singolo elemento: uguale alla media => top_performer
+  const single = classifySaturationQuadrants([mk('Unico', 240, 60)]);
+  assert.equal(single.points[0].quadrant, 'top_performer');
 });

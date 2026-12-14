@@ -1500,3 +1500,183 @@ test('scenario 11: multi-store journey attribution can switch between sale origi
     await pool.end().catch(() => {});
   }
 });
+
+// ---------------------------------------------------------------------------
+// SCENARIO 12 (Task #703): ordinamento cliccabile sulle colonne, nuova colonna
+// Saturazione e tab dedicato Saturazione (quadranti + grafico + classifica).
+// ---------------------------------------------------------------------------
+test('scenario 12: gettone column sorting, Saturazione column, and Saturazione tab work end-to-end', async () => {
+  const pool = await newPool();
+  const session = await signup({ prefix: 'cj_gettone_ui', fullName: 'CJ Gettone Sort Sat', organizationName: uniq('CJGettoneSortSat') });
+  const browser = await launchBrowser();
+  try {
+    await setCjTriggerDate(pool, session.orgId, '2026-01-01');
+    const tag = crypto.randomBytes(3).toString('hex').toUpperCase();
+    // 3 addetti con combinazioni diverse di volume (SIM/clienti) vs saturazione:
+    // - ALFA (PDV ALFA): 1 cliente, 4 piste => base 100€, pot 120€ => 83,3% (Alta efficienza)
+    // - BETA (PDV BETA): 2 clienti, entrambi 0 piste => base 0€, pot 240€ => 0% (Grande opportunità)
+    // - GAMMA (PDV GAMMA): 2 clienti, 4 piste (100€) + 2 piste (30€) => base 130€, pot 240€ => 54,2% (Top performer)
+    const ALFA_ADD = `ALFA ADD ${tag}`;
+    const BETA_ADD = `BETA ADD ${tag}`;
+    const GAMMA_ADD = `GAMMA ADD ${tag}`;
+    const ALFA_PDV = `PDV ALFA ${tag}`;
+    const BETA_PDV = `PDV BETA ${tag}`;
+    const GAMMA_PDV = `PDV GAMMA ${tag}`;
+    const SOLO_EXTRA_PDV = `PDV SOLO EXTRA ${tag}`;
+
+    await seedJourney(pool, session.orgId, {
+      customerKey: uniq('CFALFA').toUpperCase(),
+      nome: 'Cliente Alfa',
+      addetto: ALFA_ADD,
+      pdv: ALFA_PDV,
+      pdvOrigine: ALFA_PDV,
+      items: [
+        { driver: 'mobile', state: 'inserito' },
+        { driver: 'fisso', state: 'inserito' },
+        { driver: 'energia', state: 'inserito' },
+        { driver: 'assicurazioni', state: 'inserito' },
+        { driver: 'protecta', state: 'inserito' },
+      ],
+    });
+    for (let i = 1; i <= 2; i++) {
+      await seedJourney(pool, session.orgId, {
+        customerKey: uniq(`CFBETA${i}`).toUpperCase(),
+        nome: `Cliente Beta ${i}`,
+        addetto: BETA_ADD,
+        pdv: BETA_PDV,
+        pdvOrigine: BETA_PDV,
+        items: [{ driver: 'mobile', state: 'inserito' }],
+      });
+    }
+    const extraSaleId = crypto.randomInt(100000, 900000);
+    const extraIccid = `8939000000${crypto.randomInt(10000000, 99999999)}`;
+    await seedJourney(pool, session.orgId, {
+      customerKey: uniq('CFGAMMA1').toUpperCase(),
+      nome: 'Cliente Gamma 1',
+      addetto: GAMMA_ADD,
+      pdv: GAMMA_PDV,
+      pdvOrigine: GAMMA_PDV,
+      items: [
+        { driver: 'mobile', state: 'inserito', pdvOrigine: GAMMA_PDV },
+        { driver: 'fisso', state: 'inserito', pdvOrigine: GAMMA_PDV },
+        { driver: 'energia', state: 'inserito', pdvOrigine: GAMMA_PDV },
+        { driver: 'assicurazioni', state: 'inserito', pdvOrigine: GAMMA_PDV },
+        { driver: 'protecta', state: 'inserito', pdvOrigine: GAMMA_PDV },
+        { driver: 'mobile', state: 'inserito', pdvOrigine: SOLO_EXTRA_PDV, bisuiteSaleId: extraSaleId, iccid: extraIccid },
+        { driver: 'telefono', state: 'inserito', pdvOrigine: SOLO_EXTRA_PDV, bisuiteSaleId: extraSaleId, iccid: extraIccid, categoria: 'TELEFONIA', tipologia: 'SMARTPHONE' },
+      ],
+    });
+    await seedJourney(pool, session.orgId, {
+      customerKey: uniq('CFGAMMA2').toUpperCase(),
+      nome: 'Cliente Gamma 2',
+      addetto: GAMMA_ADD,
+      pdv: GAMMA_PDV,
+      pdvOrigine: GAMMA_PDV,
+      items: [
+        { driver: 'mobile', state: 'inserito' },
+        { driver: 'fisso', state: 'inserito' },
+        { driver: 'energia', state: 'inserito' },
+      ],
+    });
+
+    const context = await newAuthedContext(browser, session);
+    const page = await openAnalisiByAddetto(context);
+
+    const rowLocator = page.locator('[data-testid^="row-gettone-"]:not([data-testid^="row-gettone-detail-"]):not([data-testid^="row-gettone-sim-"])');
+    await page.getByTestId(`row-gettone-${GAMMA_ADD}`).waitFor({ state: 'visible', timeout: 15000 });
+
+    const visibleRowKeys = async () => rowLocator.evaluateAll((els) =>
+      els.map((el) => el.getAttribute('data-testid')?.replace(/^row-gettone-/, '') ?? ''),
+    );
+
+    // Default: Stimato decrescente => GAMMA (150€), ALFA (100€), BETA (0€).
+    assert.deepEqual(await visibleRowKeys(), [GAMMA_ADD, ALFA_ADD, BETA_ADD]);
+
+    // Colonna Saturazione: percentuale + riferimento compatto base/totale.
+    const alfaSatText = await page.getByTestId(`text-gettone-saturazione-${ALFA_ADD}`).innerText();
+    assert.match(alfaSatText, /83,3%/);
+    assert.match(alfaSatText, /100\s*€\s*\/\s*120\s*€/);
+    const betaSatText = await page.getByTestId(`text-gettone-saturazione-${BETA_ADD}`).innerText();
+    assert.match(betaSatText, /0%/);
+    assert.match(betaSatText, /0\s*€\s*\/\s*240\s*€/);
+
+    // Ordina per Addetto (label): primo click => asc (ALFA, BETA, GAMMA), secondo => desc.
+    await page.getByTestId('button-gettone-sort-label').click();
+    assert.deepEqual(await visibleRowKeys(), [ALFA_ADD, BETA_ADD, GAMMA_ADD]);
+    await page.getByTestId('button-gettone-sort-label').click();
+    assert.deepEqual(await visibleRowKeys(), [GAMMA_ADD, BETA_ADD, ALFA_ADD]);
+
+    // Ordina per Saturazione: primo click => desc (ALFA 83,3%, GAMMA 54,2%, BETA 0%), secondo => asc.
+    await page.getByTestId('button-gettone-sort-saturazionePotenzialePct').click();
+    assert.deepEqual(await visibleRowKeys(), [ALFA_ADD, GAMMA_ADD, BETA_ADD]);
+    await page.getByTestId('button-gettone-sort-saturazionePotenzialePct').click();
+    assert.deepEqual(await visibleRowKeys(), [BETA_ADD, GAMMA_ADD, ALFA_ADD]);
+
+    // Dimensione Negozio: il negozio senza aperture base (SOLO_EXTRA_PDV) mostra "—" e resta in fondo.
+    await page.getByTestId('button-gettone-dim-negozio').click();
+    await page.getByTestId(`row-gettone-${SOLO_EXTRA_PDV}`).waitFor({ state: 'visible', timeout: 10000 });
+    assert.equal(
+      (await page.getByTestId(`text-gettone-saturazione-${SOLO_EXTRA_PDV}`).innerText()).trim(),
+      '—',
+      'store without base openings displays — for saturation',
+    );
+    const pdvOrderAsc = await visibleRowKeys();
+    assert.equal(pdvOrderAsc[pdvOrderAsc.length - 1], SOLO_EXTRA_PDV, 'null saturation stays at bottom in asc sort');
+
+    // Tab dedicato Saturazione
+    await page.getByTestId('button-gettone-dim-saturazione').click();
+    await page.getByTestId('gettone-saturation-view').waitFor({ state: 'visible', timeout: 10000 });
+    await page.getByTestId('card-saturation-scatter').waitFor({ state: 'visible', timeout: 10000 });
+    await page.getByTestId('chart-saturation-scatter').waitFor({ state: 'visible', timeout: 10000 });
+    await page.getByTestId('card-saturation-ranking').waitFor({ state: 'visible', timeout: 10000 });
+
+    // Badge profilo attesi per Addetti (medie: pot 200€, sat 45,8%):
+    // GAMMA (240€, 54,2%) => Top performer
+    // ALFA (120€, 83,3%) => Alta efficienza
+    // BETA (240€, 0%) => Grande opportunità
+    assert.equal(
+      (await page.getByTestId(`badge-saturation-quadrant-${GAMMA_ADD}`).innerText()).trim(),
+      'Top performer',
+    );
+    assert.equal(
+      (await page.getByTestId(`badge-saturation-quadrant-${ALFA_ADD}`).innerText()).trim(),
+      'Alta efficienza',
+    );
+    assert.equal(
+      (await page.getByTestId(`badge-saturation-quadrant-${BETA_ADD}`).innerText()).trim(),
+      'Grande opportunità',
+    );
+    await page.getByTestId(`bar-saturation-${ALFA_ADD}`).waitFor({ state: 'visible' });
+
+    // Ordinamento nella tabella classifica del tab Saturazione
+    const satRows = page.locator('[data-testid^="row-saturation-"]');
+    const satOrder = async () => satRows.evaluateAll((els) =>
+      els.map((el) => el.getAttribute('data-testid')?.replace(/^row-saturation-/, '') ?? ''),
+    );
+    assert.deepEqual(await satOrder(), [ALFA_ADD, GAMMA_ADD, BETA_ADD], 'default ranking order is saturation desc');
+    await page.getByTestId('button-saturation-sort-fatturato').click();
+    assert.deepEqual(await satOrder(), [GAMMA_ADD, ALFA_ADD, BETA_ADD], 'clicking Stimato re-sorts ranking');
+
+    // Filtro per quadrante: clicca Grande opportunità => resta solo BETA
+    await page.getByTestId('card-saturation-quadrant-grande_opportunita').click();
+    assert.deepEqual(await satOrder(), [BETA_ADD]);
+    await page.getByTestId('button-saturation-clear-quadrant').click();
+    assert.equal((await satOrder()).length, 3);
+
+    // Switch a Negozi nel tab Saturazione: compare selettore Origine / Destinazione
+    await page.getByTestId('button-saturation-entity-negozio').click();
+    await page.getByTestId('saturation-pdv-attribution').waitFor({ state: 'visible', timeout: 10000 });
+    await page.getByTestId(`row-saturation-${SOLO_EXTRA_PDV}`).waitFor({ state: 'visible', timeout: 10000 });
+    assert.equal(
+      (await page.getByTestId(`badge-saturation-quadrant-${SOLO_EXTRA_PDV}`).innerText()).trim(),
+      'Senza aperture base',
+    );
+
+    await page.close();
+    await context.close();
+  } finally {
+    await browser.close().catch(() => {});
+    await cleanupOrg(pool, session);
+    await pool.end().catch(() => {});
+  }
+});

@@ -841,6 +841,12 @@ export interface CjGettoneGroup extends CjGettoneBreakdown {
   fatturatoMaturato: number;
   // Potenziale non espresso (€) alla saturazione scelta.
   potenziale: number;
+  // Potenziale base totale (€) = aperture base del gruppo × gettone massimo (120 €).
+  // Vale 0 per un negozio senza aperture base (solo vendite extra / SIM successive).
+  potenzialeBaseTotale: number;
+  // Percentuale di potenziale base saturato (0..100): gettoneBase / potenzialeBaseTotale * 100.
+  // null quando potenzialeBaseTotale === 0 (nessuna apertura base).
+  saturazionePotenzialePct: number | null;
 }
 
 export interface CjGettoneTotals extends CjGettoneBreakdown {
@@ -856,6 +862,8 @@ export interface CjGettoneTotals extends CjGettoneBreakdown {
   // Fatturato maturato (€) confermato da esito DRMS "pagato".
   fatturatoMaturato: number;
   potenziale: number;
+  // Potenziale base totale (€) = clienti × gettone massimo (120 €).
+  potenzialeBaseTotale: number;
   // Totale piste cross-sell attive (per eventuale media).
   pisteAttive: number;
 }
@@ -876,6 +884,7 @@ export function aggregateGettone(
   addProducts: number = CJ_MAX_PISTE,
 ): CjGettoneGroup[] {
   const s = clampSaturation(saturationPct) / 100;
+  const maxBasePerOpening = gettoneForPiste(CJ_MAX_PISTE);
   const map = new Map<string, {
     label: string; simAttivate: number; clienti: number; conProdotti: number;
     fatturato: number; fatturatoMaturato: number; incremento: number; journeys: CjGettoneJourney[];
@@ -896,18 +905,27 @@ export function aggregateGettone(
     e.incremento += gettoneIncremento(j.pisteAttive, j.gettoneBase ?? j.fatturato, addProducts);
   }
   return Array.from(map.entries())
-    .map(([key, e]) => ({
-      key,
-      label: e.label,
-      simAttivate: e.simAttivate,
-      clienti: e.clienti,
-      ramiSimAperti: e.clienti + e.journeys.reduce((sum, j) => sum + (j.extraCoppie ?? 0), 0),
-      conProdotti: e.conProdotti,
-      fatturato: e.fatturato,
-      fatturatoMaturato: e.fatturatoMaturato,
-      ...sumCjGettoneBreakdown(e.journeys),
-      potenziale: e.incremento * s,
-    }))
+    .map(([key, e]) => {
+      const breakdown = sumCjGettoneBreakdown(e.journeys);
+      const potenzialeBaseTotale = e.clienti * maxBasePerOpening;
+      const saturazionePotenzialePct = potenzialeBaseTotale > 0
+        ? (breakdown.gettoneBase / potenzialeBaseTotale) * 100
+        : null;
+      return {
+        key,
+        label: e.label,
+        simAttivate: e.simAttivate,
+        clienti: e.clienti,
+        ramiSimAperti: e.clienti + e.journeys.reduce((sum, j) => sum + (j.extraCoppie ?? 0), 0),
+        conProdotti: e.conProdotti,
+        fatturato: e.fatturato,
+        fatturatoMaturato: e.fatturatoMaturato,
+        ...breakdown,
+        potenziale: e.incremento * s,
+        potenzialeBaseTotale,
+        saturazionePotenzialePct,
+      };
+    })
     .sort((a, b) => b.fatturato - a.fatturato || b.clienti - a.clienti || a.label.localeCompare(b.label, "it"));
 }
 
@@ -924,6 +942,7 @@ export function aggregateGettoneByPdv(
   addProducts: number = CJ_MAX_PISTE,
 ): CjGettoneGroup[] {
   const s = clampSaturation(saturationPct) / 100;
+  const maxBasePerOpening = gettoneForPiste(CJ_MAX_PISTE);
   const extraBreakdownKeys = [
     "extraCoppie", "extraStimato", "extraMaturato",
     "extraEsplicito", "extraPresunto", "extraConfermato",
@@ -996,6 +1015,10 @@ export function aggregateGettoneByPdv(
   return Array.from(map.entries())
     .map(([key, group]) => {
       const breakdown = group.breakdown;
+      const potenzialeBaseTotale = group.openingJourneys.size * maxBasePerOpening;
+      const saturazionePotenzialePct = potenzialeBaseTotale > 0
+        ? (breakdown.gettoneBase / potenzialeBaseTotale) * 100
+        : null;
       return {
         key,
         label: group.label,
@@ -1007,6 +1030,8 @@ export function aggregateGettoneByPdv(
         fatturatoMaturato: breakdown.gettoneBaseMaturato + breakdown.extraMaturato,
         ...breakdown,
         potenziale: group.incremento * s,
+        potenzialeBaseTotale,
+        saturazionePotenzialePct,
       };
     })
     .sort((a, b) => b.fatturato - a.fatturato || b.clienti - a.clienti || a.label.localeCompare(b.label, "it"));
@@ -1036,9 +1061,171 @@ export function gettoneTotals(
     pisteAttive += j.pisteAttive;
   }
   const breakdown = sumCjGettoneBreakdown(journeys);
+  const potenzialeBaseTotale = clienti * gettoneForPiste(CJ_MAX_PISTE);
   return { simAttivate, clienti, ramiSimAperti: clienti + breakdown.extraCoppie,
-    conProdotti, fatturato, fatturatoMaturato, potenziale: incremento * s, pisteAttive,
+    conProdotti, fatturato, fatturatoMaturato, potenziale: incremento * s,
+    potenzialeBaseTotale, pisteAttive,
     ...breakdown };
+}
+
+export type CjGettoneSortKey =
+  | "label"
+  | "simAttivate"
+  | "clienti"
+  | "conProdotti"
+  | "fatturato"
+  | "fatturatoMaturato"
+  | "potenziale"
+  | "saturazionePotenzialePct";
+
+export type CjGettoneSortDir = "asc" | "desc";
+
+/**
+ * Ordina i gruppi dell'analisi gettoni per una colonna scelta (crescente o
+ * decrescente) con tie-break deterministici (fatturato↓, clienti↓, label it).
+ * Per `saturazionePotenzialePct`, i gruppi senza aperture base (`null`) restano
+ * sempre in fondo indipendentemente dalla direzione.
+ */
+export function sortGettoneGroups(
+  groups: readonly CjGettoneGroup[],
+  key: CjGettoneSortKey,
+  dir: CjGettoneSortDir,
+): CjGettoneGroup[] {
+  const sign = dir === "asc" ? 1 : -1;
+  return [...groups].sort((a, b) => {
+    let cmp = 0;
+    if (key === "label") {
+      cmp = a.label.localeCompare(b.label, "it", { sensitivity: "base" }) * sign;
+    } else if (key === "saturazionePotenzialePct") {
+      const av = a.saturazionePotenzialePct;
+      const bv = b.saturazionePotenzialePct;
+      if (av == null && bv == null) cmp = 0;
+      else if (av == null) return 1;
+      else if (bv == null) return -1;
+      else cmp = (av - bv) * sign;
+    } else {
+      cmp = (a[key] - b[key]) * sign;
+    }
+    if (cmp !== 0) return cmp;
+    return b.fatturato - a.fatturato || b.clienti - a.clienti || a.label.localeCompare(b.label, "it");
+  });
+}
+
+export type CjSaturationQuadrant =
+  | "top_performer"
+  | "alta_efficienza"
+  | "grande_opportunita"
+  | "da_sviluppare";
+
+export const CJ_SATURATION_QUADRANT_META: Record<CjSaturationQuadrant, {
+  label: string;
+  description: string;
+}> = {
+  top_performer: {
+    label: "Top performer",
+    description: "Alto potenziale e saturazione sopra la media",
+  },
+  alta_efficienza: {
+    label: "Alta efficienza",
+    description: "Volume più contenuto ma alta saturazione del potenziale",
+  },
+  grande_opportunita: {
+    label: "Grande opportunità",
+    description: "Alto potenziale ancora da saturare",
+  },
+  da_sviluppare: {
+    label: "Da sviluppare",
+    description: "Potenziale e saturazione sotto la media di coorte",
+  },
+};
+
+export interface CjSaturationQuadrantPoint {
+  group: CjGettoneGroup;
+  potenzialeBaseTotale: number;
+  saturazionePct: number;
+  quadrant: CjSaturationQuadrant;
+}
+
+export interface CjSaturationQuadrantAnalysis {
+  points: CjSaturationQuadrantPoint[];
+  excludedWithoutBase: CjGettoneGroup[];
+  avgPotenzialeBase: number;
+  avgSaturazionePct: number;
+  weightedSaturazionePct: number | null;
+  counts: Record<CjSaturationQuadrant, number>;
+}
+
+/**
+ * Classifica i gruppi dell'analisi gettoni nei quattro quadranti
+ * volume/potenziale vs % saturazione rispetto alle medie della coorte.
+ * I gruppi senza aperture base (`potenzialeBaseTotale <= 0`) sono separati in
+ * `excludedWithoutBase` per non falsare le medie né collocare punti fittizi.
+ */
+export function classifySaturationQuadrants(
+  groups: readonly CjGettoneGroup[],
+): CjSaturationQuadrantAnalysis {
+  const eligible: CjGettoneGroup[] = [];
+  const excludedWithoutBase: CjGettoneGroup[] = [];
+  for (const g of groups) {
+    if (g.potenzialeBaseTotale > 0 && g.saturazionePotenzialePct != null) {
+      eligible.push(g);
+    } else {
+      excludedWithoutBase.push(g);
+    }
+  }
+  const counts: Record<CjSaturationQuadrant, number> = {
+    top_performer: 0,
+    alta_efficienza: 0,
+    grande_opportunita: 0,
+    da_sviluppare: 0,
+  };
+  if (eligible.length === 0) {
+    return {
+      points: [],
+      excludedWithoutBase,
+      avgPotenzialeBase: 0,
+      avgSaturazionePct: 0,
+      weightedSaturazionePct: null,
+      counts,
+    };
+  }
+  let sumPot = 0;
+  let sumSat = 0;
+  let sumBase = 0;
+  for (const g of eligible) {
+    sumPot += g.potenzialeBaseTotale;
+    sumSat += g.saturazionePotenzialePct!;
+    sumBase += g.gettoneBase;
+  }
+  const avgPotenzialeBase = sumPot / eligible.length;
+  const avgSaturazionePct = sumSat / eligible.length;
+  const weightedSaturazionePct = sumPot > 0 ? (sumBase / sumPot) * 100 : null;
+  const points: CjSaturationQuadrantPoint[] = eligible.map((group) => {
+    const highPot = group.potenzialeBaseTotale >= avgPotenzialeBase;
+    const highSat = group.saturazionePotenzialePct! >= avgSaturazionePct;
+    const quadrant: CjSaturationQuadrant = highPot && highSat
+      ? "top_performer"
+      : !highPot && highSat
+        ? "alta_efficienza"
+        : highPot && !highSat
+          ? "grande_opportunita"
+          : "da_sviluppare";
+    counts[quadrant] += 1;
+    return {
+      group,
+      potenzialeBaseTotale: group.potenzialeBaseTotale,
+      saturazionePct: group.saturazionePotenzialePct!,
+      quadrant,
+    };
+  });
+  return {
+    points,
+    excludedWithoutBase,
+    avgPotenzialeBase,
+    avgSaturazionePct,
+    weightedSaturazionePct,
+    counts,
+  };
 }
 
 export function sumCjGettoneBreakdown(journeys: CjGettoneJourney[]): CjGettoneBreakdown {
