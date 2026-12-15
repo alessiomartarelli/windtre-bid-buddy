@@ -1810,12 +1810,22 @@ test('scenario 13: Saturation tab ranking expands customer drill-down for Addett
     await page.getByTestId(`row-saturation-${ADD_B}`).click();
     assert.equal(await page.getByTestId(`detail-saturation-${ADD_B}`).count(), 0);
 
-    // 2) Vista Negozi — attribuzione Origine: Cliente Sat Alfa compare sotto PDV_ORIGINE.
+    // 2) Vista Negozi — attribuzione Origine: Cliente Sat Alfa compare sotto PDV_ORIGINE,
+    // preceduto dalla classifica addetti del negozio.
     await page.getByTestId('button-saturation-entity-negozio').click();
     await page.getByTestId('saturation-pdv-attribution').waitFor({ state: 'visible', timeout: 10000 });
     await page.getByTestId(`row-saturation-${PDV_ORIGINE}`).click();
     const origDetail = page.getByTestId(`detail-saturation-${PDV_ORIGINE}`);
     await origDetail.waitFor({ state: 'visible', timeout: 10000 });
+    const addettiBox = origDetail.getByTestId(`detail-saturation-pdv-addetti-${PDV_ORIGINE}`);
+    await addettiBox.waitFor({ state: 'visible', timeout: 10000 });
+    await addettiBox.getByTestId(`pdv-addetto-saturation-row-${PDV_ORIGINE}-${ADD_A}`).waitFor({ state: 'visible', timeout: 10000 });
+    const addettiBeforeClients = await origDetail.evaluate((root, { pdv, jId }) => {
+      const a = root.querySelector(`[data-testid="detail-saturation-pdv-addetti-${pdv}"]`);
+      const c = root.querySelector(`[data-testid="detail-saturation-sim-${jId}"]`);
+      return !!(a && c && (a.compareDocumentPosition(c) & Node.DOCUMENT_POSITION_FOLLOWING));
+    }, { pdv: PDV_ORIGINE, jId: jA });
+    assert.equal(addettiBeforeClients, true, 'addetti ranking must appear before the clients table in store view');
     assert.equal(
       (await origDetail.getByTestId(`text-saturation-sim-cliente-${jA}`).innerText()).trim(),
       'Cliente Sat Alfa',
@@ -1825,13 +1835,14 @@ test('scenario 13: Saturation tab ranking expands customer drill-down for Addett
       '2/5',
     );
 
-    // 3) Attribuzione Destinazione: Cliente Sat Alfa si sposta sotto PDV_DEST.
+    // 3) Attribuzione Destinazione: Cliente Sat Alfa e il suo addetto si spostano sotto PDV_DEST.
     await page.getByTestId('button-saturation-attribution-destinazione').click();
     await page.getByTestId(`row-saturation-${PDV_DEST}`).waitFor({ state: 'visible', timeout: 10000 });
     assert.equal(await page.getByTestId(`row-saturation-${PDV_ORIGINE}`).count(), 0);
     await page.getByTestId(`row-saturation-${PDV_DEST}`).click();
     const destDetail = page.getByTestId(`detail-saturation-${PDV_DEST}`);
     await destDetail.waitFor({ state: 'visible', timeout: 10000 });
+    await destDetail.getByTestId(`pdv-addetto-saturation-row-${PDV_DEST}-${ADD_A}`).waitFor({ state: 'visible', timeout: 10000 });
     assert.equal(
       (await destDetail.getByTestId(`text-saturation-sim-cliente-${jA}`).innerText()).trim(),
       'Cliente Sat Alfa',

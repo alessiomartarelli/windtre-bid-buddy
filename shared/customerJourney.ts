@@ -1038,6 +1038,125 @@ export function aggregateGettoneByPdv(
 }
 
 /**
+ * Classifica degli addetti che contribuiscono a ciascun negozio, coerente con
+ * `aggregateGettoneByPdv`: per ogni negozio aggrega le stesse allocazioni
+ * (apertura base + SIM attive + eventuali coppie extra vendute qui) raggruppate
+ * per addetto apertura della journey, così i totali degli addetti riconciliano
+ * esattamente con la riga del negozio.
+ */
+export function aggregateGettoneAddettiByPdv(
+  journeys: CjGettoneJourney[],
+  saturationPct: number,
+  addProducts: number = CJ_MAX_PISTE,
+): Map<string, CjGettoneGroup[]> {
+  const s = clampSaturation(saturationPct) / 100;
+  const maxBasePerOpening = gettoneForPiste(CJ_MAX_PISTE);
+  const extraBreakdownKeys = [
+    "extraCoppie", "extraStimato", "extraMaturato",
+    "extraEsplicito", "extraPresunto", "extraConfermato",
+  ] as const;
+  type Bucket = {
+    label: string;
+    simAttivate: number;
+    activeJourneys: Set<string>;
+    openingJourneys: Set<string>;
+    productJourneys: Set<string>;
+    incremento: number;
+    breakdown: CjGettoneBreakdown;
+  };
+  const byPdv = new Map<string, Map<string, Bucket>>();
+  const add = (target: CjGettoneBreakdown, key: keyof CjGettoneBreakdown, value: number) => {
+    target[key] += value;
+  };
+
+  for (const journey of journeys) {
+    const addettoKey = journey.addetto.trim() || "—";
+    const addettoLabel = journey.addetto.trim() || "Senza addetto";
+    const allocations = journey.pdvAllocations?.length
+      ? journey.pdvAllocations
+      : [{
+          pdv: journey.pdv, simAttive: journey.simAttive, openedHere: true,
+          extraCoppie: journey.extraCoppie, extraStimato: journey.extraStimato,
+          extraMaturato: journey.extraMaturato, extraEsplicito: journey.extraEsplicito,
+          extraPresunto: journey.extraPresunto, extraConfermato: journey.extraConfermato,
+        }];
+    for (const allocation of allocations) {
+      if (!allocation.openedHere && allocation.simAttive <= 0 && allocation.extraCoppie <= 0) continue;
+      const pdvKey = allocation.pdv.trim() || "—";
+      let addettoMap = byPdv.get(pdvKey);
+      if (!addettoMap) {
+        addettoMap = new Map();
+        byPdv.set(pdvKey, addettoMap);
+      }
+      let bucket = addettoMap.get(addettoKey);
+      if (!bucket) {
+        bucket = {
+          label: addettoLabel,
+          simAttivate: 0,
+          activeJourneys: new Set(),
+          openingJourneys: new Set(),
+          productJourneys: new Set(),
+          incremento: 0,
+          breakdown: {
+            gettoneBase: 0, gettoneBaseMaturato: 0, gettoneBaseEsplicito: 0,
+            gettoneBasePresunto: 0, gettoneBaseConfermato: 0, extraCoppie: 0,
+            extraStimato: 0, extraMaturato: 0, extraEsplicito: 0,
+            extraPresunto: 0, extraConfermato: 0,
+          },
+        };
+        addettoMap.set(addettoKey, bucket);
+      }
+      if (allocation.simAttive > 0) {
+        bucket.simAttivate += allocation.simAttive;
+        bucket.activeJourneys.add(journey.journeyId);
+      }
+      if (allocation.openedHere && !bucket.openingJourneys.has(journey.journeyId)) {
+        bucket.openingJourneys.add(journey.journeyId);
+        if (journey.pisteAttive >= 1) bucket.productJourneys.add(journey.journeyId);
+        bucket.incremento += gettoneIncremento(
+          journey.pisteAttive, journey.gettoneBase ?? journey.fatturato, addProducts,
+        );
+        add(bucket.breakdown, "gettoneBase", journey.gettoneBase);
+        add(bucket.breakdown, "gettoneBaseMaturato", journey.gettoneBaseMaturato);
+        add(bucket.breakdown, "gettoneBaseEsplicito", journey.gettoneBaseEsplicito);
+        add(bucket.breakdown, "gettoneBasePresunto", journey.gettoneBasePresunto);
+        add(bucket.breakdown, "gettoneBaseConfermato", journey.gettoneBaseConfermato);
+      }
+      for (const field of extraBreakdownKeys) {
+        add(bucket.breakdown, field, allocation[field]);
+      }
+    }
+  }
+
+  const out = new Map<string, CjGettoneGroup[]>();
+  for (const [pdvKey, addettoMap] of Array.from(byPdv.entries())) {
+    const list: CjGettoneGroup[] = Array.from(addettoMap.entries()).map(([key, bucket]) => {
+      const breakdown = bucket.breakdown;
+      const potenzialeBaseTotale = bucket.openingJourneys.size * maxBasePerOpening;
+      const saturazionePotenzialePct = potenzialeBaseTotale > 0
+        ? (breakdown.gettoneBase / potenzialeBaseTotale) * 100
+        : null;
+      return {
+        key,
+        label: bucket.label,
+        simAttivate: bucket.simAttivate,
+        clienti: bucket.activeJourneys.size,
+        ramiSimAperti: bucket.openingJourneys.size + breakdown.extraCoppie,
+        conProdotti: bucket.productJourneys.size,
+        fatturato: breakdown.gettoneBase + breakdown.extraStimato,
+        fatturatoMaturato: breakdown.gettoneBaseMaturato + breakdown.extraMaturato,
+        ...breakdown,
+        potenziale: bucket.incremento * s,
+        potenzialeBaseTotale,
+        saturazionePotenzialePct,
+      };
+    });
+    out.set(pdvKey, sortGettoneGroups(list, "saturazionePotenzialePct", "desc"));
+  }
+  return out;
+}
+
+/**
  * Totali aggregati dell'analisi gettoni per lo scenario simulato: il
  * `potenziale` è l'incremento di gettone se ogni cliente guadagnasse
  * `addProducts` piste in più (cap a CJ_MAX_PISTE), scalato per la percentuale

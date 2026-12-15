@@ -166,6 +166,7 @@ function ScatterTooltipContent({
 interface GettoneSaturationViewProps {
   pdvGroups: CjGettoneGroup[];
   addettoGroups: CjGettoneGroup[];
+  pdvAddettiGroups?: Map<string, CjGettoneGroup[]>;
   pdvDetail: Map<string, CjGettoneDetailRow[]>;
   addettoDetail: Map<string, CjGettoneDetailRow[]>;
   pdvAttribution: "origine" | "destinazione";
@@ -179,6 +180,7 @@ interface GettoneSaturationViewProps {
 export default function GettoneSaturationView({
   pdvGroups,
   addettoGroups,
+  pdvAddettiGroups,
   pdvDetail,
   addettoDetail,
   pdvAttribution,
@@ -192,6 +194,8 @@ export default function GettoneSaturationView({
   const [expanded, setExpanded] = useState<string | null>(null);
   const [sortKey, setSortKey] = useState<CjGettoneSortKey>("saturazionePotenzialePct");
   const [sortDir, setSortDir] = useState<CjGettoneSortDir>("desc");
+  const [pdvAddettoSortKey, setPdvAddettoSortKey] = useState<CjGettoneSortKey>("saturazionePotenzialePct");
+  const [pdvAddettoSortDir, setPdvAddettoSortDir] = useState<CjGettoneSortDir>("desc");
   const [quadrantFilter, setQuadrantFilter] = useState<CjSaturationQuadrant | "all">("all");
 
   const activeGroups = entityDim === "addetto" ? addettoGroups : pdvGroups;
@@ -244,6 +248,22 @@ export default function GettoneSaturationView({
     return sortDir === "asc"
       ? <ArrowUp className="h-3.5 w-3.5 shrink-0" />
       : <ArrowDown className="h-3.5 w-3.5 shrink-0" />;
+  };
+
+  const togglePdvAddettoSort = (col: CjGettoneSortKey) => {
+    if (pdvAddettoSortKey === col) {
+      setPdvAddettoSortDir((prev) => (prev === "desc" ? "asc" : "desc"));
+    } else {
+      setPdvAddettoSortKey(col);
+      setPdvAddettoSortDir(col === "label" ? "asc" : "desc");
+    }
+  };
+
+  const renderPdvAddettoSortIcon = (col: CjGettoneSortKey) => {
+    if (pdvAddettoSortKey !== col) return <ArrowUpDown className="h-3 w-3 opacity-40 shrink-0" />;
+    return pdvAddettoSortDir === "asc"
+      ? <ArrowUp className="h-3 w-3 shrink-0" />
+      : <ArrowDown className="h-3 w-3 shrink-0" />;
   };
 
   const entityColLabel =
@@ -675,67 +695,226 @@ export default function GettoneSaturationView({
                               )}
                             </TableCell>
                           </TableRow>
-                          {isOpen && (
+                          {isOpen && (() => {
+                            const pdvAddettiRaw = entityDim === "negozio" ? (pdvAddettiGroups?.get(g.key) ?? []) : [];
+                            const pdvAddetti = pdvAddettiRaw.length > 0
+                              ? sortGettoneGroups(pdvAddettiRaw, pdvAddettoSortKey, pdvAddettoSortDir)
+                              : [];
+                            return (
                             <TableRow data-testid={`detail-saturation-${g.key}`}>
                               <TableCell colSpan={9} className="bg-muted/40 p-0">
-                                <div className="px-4 py-3">
-                                  <p className="text-xs font-medium text-muted-foreground mb-2">
+                                <div className="px-4 py-3 space-y-4">
+                                  <p className="text-xs font-medium text-muted-foreground">
                                     {entityDim === "negozio"
                                       ? `${g.clienti} ${g.clienti === 1 ? "cliente" : "clienti"} con SIM attiva venduta qui · ${g.extraCoppie} ${g.extraCoppie === 1 ? "coppia extra" : "coppie extra"} vendute qui`
                                       : `${g.clienti} ${g.clienti === 1 ? "cliente attivo" : "clienti attivi"} nella CJ · saturazione cross-sell per SIM`}
                                   </p>
-                                  <Table>
-                                    <TableHeader>
-                                      <TableRow>
-                                        <TableHead>Cliente</TableHead>
-                                        <TableHead className="text-right">SIM attive</TableHead>
-                                        <TableHead className="text-right">Piste attive</TableHead>
-                                        <TableHead className="text-right">% saturazione</TableHead>
-                                        <TableHead className="text-right">Stimato</TableHead>
-                                        <TableHead className="text-right">Incl. presunti</TableHead>
-                                      </TableRow>
-                                    </TableHeader>
-                                    <TableBody>
-                                      {rows.map((r) => (
-                                        <TableRow key={r.journeyId} data-testid={`detail-saturation-sim-${r.journeyId}`}>
-                                          <TableCell className="font-medium">
-                                            <button
-                                              type="button"
-                                              className="text-left text-primary hover:underline"
-                                              onClick={() => onOpenJourney(r.journeyId)}
-                                              data-testid={`button-saturation-open-${r.journeyId}`}
-                                            >
-                                              <span data-testid={`text-saturation-sim-cliente-${r.journeyId}`}>
-                                                {r.cliente || "Senza nominativo"}
-                                              </span>
-                                            </button>
-                                          </TableCell>
-                                          <TableCell className="text-right tabular-nums">
-                                            {r.simAttive}
-                                          </TableCell>
-                                          <TableCell className="text-right tabular-nums" data-testid={`text-saturation-sim-piste-${r.journeyId}`}>
-                                            {r.pisteAttive}/{CJ_MAX_PISTE}
-                                          </TableCell>
-                                          <TableCell className="text-right tabular-nums font-semibold" data-testid={`text-saturation-sim-saturazione-${r.journeyId}`}>
-                                            {fmtPct(r.saturazionePct)}
-                                          </TableCell>
-                                          <TableCell className="text-right tabular-nums text-emerald-600 dark:text-emerald-400">
-                                            {fmtEuro(r.fatturato)}
-                                            <div className="text-[10px] text-muted-foreground">
-                                              Base {fmtEuro(r.gettoneBase)} · extra {fmtEuro(r.extraStimato)}
-                                            </div>
-                                          </TableCell>
-                                          <TableCell className="text-right tabular-nums">
-                                            {fmtEuro(r.fatturatoMaturato)}
-                                          </TableCell>
+                                  {entityDim === "negozio" && pdvAddetti.length > 0 && (
+                                    <div
+                                      className="rounded-lg border border-border bg-card overflow-hidden"
+                                      data-testid={`detail-saturation-pdv-addetti-${g.key}`}
+                                    >
+                                      <div className="px-3 py-2 border-b border-border bg-muted/30 flex flex-wrap items-center justify-between gap-2">
+                                        <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-foreground">
+                                          <Users className="h-3.5 w-3.5 text-muted-foreground" />
+                                          Classifica addetti del negozio ({pdvAddetti.length})
+                                        </span>
+                                        <span className="text-[11px] text-muted-foreground">
+                                          Clicca sulle intestazioni per confrontare saturazione, stimato e potenziale
+                                        </span>
+                                      </div>
+                                      <Table>
+                                        <TableHeader>
+                                          <TableRow>
+                                            <TableHead className="w-10 text-center">#</TableHead>
+                                            <TableHead aria-sort={pdvAddettoSortKey === "label" ? (pdvAddettoSortDir === "asc" ? "ascending" : "descending") : "none"}>
+                                              <button
+                                                type="button"
+                                                className="inline-flex items-center gap-1 font-medium hover:text-foreground"
+                                                onClick={() => togglePdvAddettoSort("label")}
+                                                data-testid="button-saturation-pdv-addetto-sort-label"
+                                              >
+                                                Addetto
+                                                {renderPdvAddettoSortIcon("label")}
+                                              </button>
+                                            </TableHead>
+                                            <TableHead className="text-right" aria-sort={pdvAddettoSortKey === "simAttivate" ? (pdvAddettoSortDir === "asc" ? "ascending" : "descending") : "none"}>
+                                              <button
+                                                type="button"
+                                                className="inline-flex items-center justify-end gap-1 font-medium hover:text-foreground ml-auto"
+                                                onClick={() => togglePdvAddettoSort("simAttivate")}
+                                                data-testid="button-saturation-pdv-addetto-sort-simAttivate"
+                                              >
+                                                SIM
+                                                {renderPdvAddettoSortIcon("simAttivate")}
+                                              </button>
+                                            </TableHead>
+                                            <TableHead className="text-right" aria-sort={pdvAddettoSortKey === "clienti" ? (pdvAddettoSortDir === "asc" ? "ascending" : "descending") : "none"}>
+                                              <button
+                                                type="button"
+                                                className="inline-flex items-center justify-end gap-1 font-medium hover:text-foreground ml-auto"
+                                                onClick={() => togglePdvAddettoSort("clienti")}
+                                                data-testid="button-saturation-pdv-addetto-sort-clienti"
+                                              >
+                                                Clienti
+                                                {renderPdvAddettoSortIcon("clienti")}
+                                              </button>
+                                            </TableHead>
+                                            <TableHead className="text-right" aria-sort={pdvAddettoSortKey === "conProdotti" ? (pdvAddettoSortDir === "asc" ? "ascending" : "descending") : "none"}>
+                                              <button
+                                                type="button"
+                                                className="inline-flex items-center justify-end gap-1 font-medium hover:text-foreground ml-auto"
+                                                onClick={() => togglePdvAddettoSort("conProdotti")}
+                                                data-testid="button-saturation-pdv-addetto-sort-conProdotti"
+                                              >
+                                                +prodotti
+                                                {renderPdvAddettoSortIcon("conProdotti")}
+                                              </button>
+                                            </TableHead>
+                                            <TableHead className="text-right" aria-sort={pdvAddettoSortKey === "fatturato" ? (pdvAddettoSortDir === "asc" ? "ascending" : "descending") : "none"}>
+                                              <button
+                                                type="button"
+                                                className="inline-flex items-center justify-end gap-1 font-medium hover:text-foreground ml-auto"
+                                                onClick={() => togglePdvAddettoSort("fatturato")}
+                                                data-testid="button-saturation-pdv-addetto-sort-fatturato"
+                                              >
+                                                Stimato
+                                                {renderPdvAddettoSortIcon("fatturato")}
+                                              </button>
+                                            </TableHead>
+                                            <TableHead className="text-right" aria-sort={pdvAddettoSortKey === "potenziale" ? (pdvAddettoSortDir === "asc" ? "ascending" : "descending") : "none"}>
+                                              <button
+                                                type="button"
+                                                className="inline-flex items-center justify-end gap-1 font-medium hover:text-foreground ml-auto"
+                                                onClick={() => togglePdvAddettoSort("potenziale")}
+                                                data-testid="button-saturation-pdv-addetto-sort-potenziale"
+                                              >
+                                                Potenziale
+                                                {renderPdvAddettoSortIcon("potenziale")}
+                                              </button>
+                                            </TableHead>
+                                            <TableHead className="text-right min-w-[150px]" aria-sort={pdvAddettoSortKey === "saturazionePotenzialePct" ? (pdvAddettoSortDir === "asc" ? "ascending" : "descending") : "none"}>
+                                              <button
+                                                type="button"
+                                                className="inline-flex items-center justify-end gap-1 font-medium hover:text-foreground ml-auto"
+                                                onClick={() => togglePdvAddettoSort("saturazionePotenzialePct")}
+                                                data-testid="button-saturation-pdv-addetto-sort-saturazionePotenzialePct"
+                                              >
+                                                Saturazione
+                                                {renderPdvAddettoSortIcon("saturazionePotenzialePct")}
+                                              </button>
+                                            </TableHead>
+                                          </TableRow>
+                                        </TableHeader>
+                                        <TableBody>
+                                          {pdvAddetti.map((a, idx) => {
+                                            const aSat = a.saturazionePotenzialePct;
+                                            const aBar = aSat == null ? 0 : Math.min(100, Math.max(0, aSat));
+                                            return (
+                                              <TableRow
+                                                key={a.key}
+                                                data-testid={`pdv-addetto-saturation-row-${g.key}-${a.key}`}
+                                              >
+                                                <TableCell className="text-center text-xs text-muted-foreground tabular-nums font-medium">
+                                                  {idx + 1}
+                                                </TableCell>
+                                                <TableCell className="font-medium">{a.label}</TableCell>
+                                                <TableCell className="text-right tabular-nums">{a.simAttivate}</TableCell>
+                                                <TableCell className="text-right tabular-nums">{a.clienti}</TableCell>
+                                                <TableCell className="text-right tabular-nums">{a.conProdotti}</TableCell>
+                                                <TableCell className="text-right tabular-nums font-semibold text-emerald-600 dark:text-emerald-400">
+                                                  {fmtEuro(a.fatturato)}
+                                                </TableCell>
+                                                <TableCell className="text-right tabular-nums text-amber-600 dark:text-amber-400">
+                                                  {fmtEuro(a.potenziale)}
+                                                </TableCell>
+                                                <TableCell className="text-right tabular-nums">
+                                                  {aSat == null ? (
+                                                    <span className="text-muted-foreground">—</span>
+                                                  ) : (
+                                                    <div className="flex flex-col items-end gap-1">
+                                                      <div className="flex items-baseline gap-2">
+                                                        <span className="font-semibold">{fmtPct(aSat)}</span>
+                                                        <span className="text-[10px] text-muted-foreground">
+                                                          {fmtEuroZero(a.gettoneBase)} / {fmtEuroZero(a.potenzialeBaseTotale)}
+                                                        </span>
+                                                      </div>
+                                                      <div className="h-1.5 w-24 rounded-full bg-muted overflow-hidden">
+                                                        <div
+                                                          className="h-full rounded-full bg-primary"
+                                                          style={{ width: `${aBar}%` }}
+                                                        />
+                                                      </div>
+                                                    </div>
+                                                  )}
+                                                </TableCell>
+                                              </TableRow>
+                                            );
+                                          })}
+                                        </TableBody>
+                                      </Table>
+                                    </div>
+                                  )}
+                                  <div>
+                                    {entityDim === "negozio" && (
+                                      <p className="text-xs font-semibold text-foreground mb-1.5">
+                                        Dettaglio clienti ({rows.length})
+                                      </p>
+                                    )}
+                                    <Table>
+                                      <TableHeader>
+                                        <TableRow>
+                                          <TableHead>Cliente</TableHead>
+                                          <TableHead className="text-right">SIM attive</TableHead>
+                                          <TableHead className="text-right">Piste attive</TableHead>
+                                          <TableHead className="text-right">% saturazione</TableHead>
+                                          <TableHead className="text-right">Stimato</TableHead>
+                                          <TableHead className="text-right">Incl. presunti</TableHead>
                                         </TableRow>
-                                      ))}
-                                    </TableBody>
-                                  </Table>
+                                      </TableHeader>
+                                      <TableBody>
+                                        {rows.map((r) => (
+                                          <TableRow key={r.journeyId} data-testid={`detail-saturation-sim-${r.journeyId}`}>
+                                            <TableCell className="font-medium">
+                                              <button
+                                                type="button"
+                                                className="text-left text-primary hover:underline"
+                                                onClick={() => onOpenJourney(r.journeyId)}
+                                                data-testid={`button-saturation-open-${r.journeyId}`}
+                                              >
+                                                <span data-testid={`text-saturation-sim-cliente-${r.journeyId}`}>
+                                                  {r.cliente || "Senza nominativo"}
+                                                </span>
+                                              </button>
+                                            </TableCell>
+                                            <TableCell className="text-right tabular-nums">
+                                              {r.simAttive}
+                                            </TableCell>
+                                            <TableCell className="text-right tabular-nums" data-testid={`text-saturation-sim-piste-${r.journeyId}`}>
+                                              {r.pisteAttive}/{CJ_MAX_PISTE}
+                                            </TableCell>
+                                            <TableCell className="text-right tabular-nums font-semibold" data-testid={`text-saturation-sim-saturazione-${r.journeyId}`}>
+                                              {fmtPct(r.saturazionePct)}
+                                            </TableCell>
+                                            <TableCell className="text-right tabular-nums text-emerald-600 dark:text-emerald-400">
+                                              {fmtEuro(r.fatturato)}
+                                              <div className="text-[10px] text-muted-foreground">
+                                                Base {fmtEuro(r.gettoneBase)} · extra {fmtEuro(r.extraStimato)}
+                                              </div>
+                                            </TableCell>
+                                            <TableCell className="text-right tabular-nums">
+                                              {fmtEuro(r.fatturatoMaturato)}
+                                            </TableCell>
+                                          </TableRow>
+                                        ))}
+                                      </TableBody>
+                                    </Table>
+                                  </div>
                                 </div>
                               </TableCell>
                             </TableRow>
-                          )}
+                            );
+                          })()}
                         </Fragment>
                       );
                     })}

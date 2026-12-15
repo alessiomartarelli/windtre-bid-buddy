@@ -42,7 +42,7 @@ import {
   CJ_NON_MOBILE_DRIVERS, matchesCjDriverFilter, nextCjDriverFilterMode, isCjDriverFilterActive,
   CJ_GETTONE_TABLE, CJ_MAX_PISTE,
   buildGettoneJourneys, buildGettoneAuditDetails, filterGettoneByDate, filterGettoneByInsertDate,
-  aggregateGettone, aggregateGettoneByPdv, gettoneTotals, sortGettoneGroups,
+  aggregateGettone, aggregateGettoneByPdv, aggregateGettoneAddettiByPdv, gettoneTotals, sortGettoneGroups,
   crossSellPercentuali, gettoneDetailByKey, gettoneDetailByPdv,
   cjJourneyReportRows, cjMonthDateRange,
 } from "@shared/customerJourney";
@@ -1122,6 +1122,10 @@ export default function CustomerJourneyPage() {
     () => aggregateGettoneByPdv(gettoneJourneys, saturation, extraProdotti),
     [gettoneJourneys, saturation, extraProdotti],
   );
+  const gettoneAddettiByPdvMap = useMemo(
+    () => aggregateGettoneAddettiByPdv(gettoneJourneys, saturation, extraProdotti),
+    [gettoneJourneys, saturation, extraProdotti],
+  );
   const gettoneGroupsByAddetto = useMemo(
     () => aggregateGettone(
       gettoneJourneys,
@@ -1837,6 +1841,7 @@ export default function CustomerJourneyPage() {
                     groups={gettoneGroups}
                     pdvGroups={gettoneGroupsByPdv}
                     addettoGroups={gettoneGroupsByAddetto}
+                    pdvAddettiGroups={gettoneAddettiByPdvMap}
                     detail={gettoneDetail}
                     pdvDetail={gettoneDetailByPdvMap}
                     addettoDetail={gettoneDetailByAddettoMap}
@@ -2201,6 +2206,7 @@ function AnalisiViewImpl({
   groups,
   pdvGroups,
   addettoGroups,
+  pdvAddettiGroups,
   detail,
   pdvDetail,
   addettoDetail,
@@ -2226,6 +2232,7 @@ function AnalisiViewImpl({
   groups: CjGettoneGroup[];
   pdvGroups: CjGettoneGroup[];
   addettoGroups: CjGettoneGroup[];
+  pdvAddettiGroups: Map<string, CjGettoneGroup[]>;
   detail: Map<string, CjGettoneDetailRow[]>;
   pdvDetail: Map<string, CjGettoneDetailRow[]>;
   addettoDetail: Map<string, CjGettoneDetailRow[]>;
@@ -2575,6 +2582,7 @@ function AnalisiViewImpl({
         <GettoneSaturationView
           pdvGroups={pdvGroups}
           addettoGroups={addettoGroups}
+          pdvAddettiGroups={pdvAddettiGroups}
           pdvDetail={pdvDetail}
           addettoDetail={addettoDetail}
           pdvAttribution={pdvAttribution}
