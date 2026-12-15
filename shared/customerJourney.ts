@@ -733,6 +733,8 @@ export interface CjGettoneAuditContract {
   driver: CjDriver;
   contract: string;
   description: string;
+  pdv: string;
+  addetto: string;
   eventDate: string | null;
   state: string;
   economicState: string | null;
@@ -767,6 +769,7 @@ export interface CjGettoneAuditCustomer {
 export function buildGettoneAuditDetails(
   rows: CjReportRow[],
   selected: CjGettoneJourney[],
+  attribution: CjPdvAttribution = "origine",
 ): CjGettoneAuditCustomer[] {
   const selectedById = new Map(selected.map(j => [j.journeyId, j]));
   const grouped = new Map<string, CjReportRow[]>();
@@ -812,6 +815,10 @@ export function buildGettoneAuditDetails(
         driver: row.driver,
         contract: row.codiceContratto || "—",
         description: row.descrizione || row.tipologia || row.categoria || "—",
+        pdv: attribution === "destinazione"
+          ? cjReportPdv(row, "destinazione")
+          : (row.pdvOrigine ?? row.pdv ?? "").trim(),
+        addetto: (row.addetto ?? "").trim(),
         eventDate: row.eventDate ?? null,
         state: row.state,
         economicState: row.economicState

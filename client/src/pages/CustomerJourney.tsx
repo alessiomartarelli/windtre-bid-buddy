@@ -2271,8 +2271,8 @@ function AnalisiViewImpl({
     [groups, sortKey, sortDir],
   );
   const auditCustomers = useMemo(
-    () => detailMode ? buildGettoneAuditDetails(diagnosticRows, diagnosticSelected) : [],
-    [detailMode, diagnosticRows, diagnosticSelected],
+    () => detailMode ? buildGettoneAuditDetails(diagnosticRows, diagnosticSelected, pdvAttribution) : [],
+    [detailMode, diagnosticRows, diagnosticSelected, pdvAttribution],
   );
   const baseTierDistribution = useMemo(
     () => getCjBaseTierDistribution(diagnosticSelected),
@@ -4137,11 +4137,13 @@ function GettoneAuditCustomerCard({ customer, mode, onOpenJourney }: {
   onOpenJourney: (journeyId: string) => void;
 }) {
   const g = customer.gettone;
+  const formatAuditPdv = (pdv: string) =>
+    pdv === CJ_NO_DESTINATION_FILTER_VALUE ? "Senza destinazione" : (pdv || "Senza PDV");
   return <section className="rounded-md border p-3" data-testid={`gettone-audit-customer-${customer.journeyId}`}>
     <div className="flex flex-wrap items-start justify-between gap-2">
       <div>
         <p className="font-semibold">{customer.cliente || "Senza nominativo"} · {customer.customerType === "azienda" ? "Azienda" : "Privato"}</p>
-        <p className="text-xs text-muted-foreground">{customer.pdv || "Senza PDV"} · {customer.addetto || "Senza addetto"}</p>
+        <p className="text-xs text-muted-foreground">{formatAuditPdv(customer.pdv)} · {customer.addetto || "Senza addetto"}</p>
       </div>
       <Button size="sm" variant="outline" onClick={() => onOpenJourney(customer.journeyId)}
         data-testid={`button-gettone-audit-open-${customer.journeyId}`}>Apri scheda cliente</Button>
@@ -4169,12 +4171,25 @@ function GettoneAuditCustomerCard({ customer, mode, onOpenJourney }: {
       {" "}Energia conta come una pista anche con contratti luce e gas distinti.
     </p>
     <div className="space-y-2">
-      {customer.contracts.map((contract, index) => (
+      {customer.contracts.map((contract, index) => {
+        const isOtherSeller =
+          (!!contract.pdv && !!customer.pdv && contract.pdv !== customer.pdv)
+          || (!!contract.addetto && !!customer.addetto && contract.addetto !== customer.addetto);
+        return (
         <div key={`${contract.itemId}-${index}`} className="rounded border bg-muted/20 p-2 text-xs">
           <div className="flex flex-wrap justify-between gap-x-3 gap-y-1">
             <span className="font-medium">{CJ_DRIVER_LABELS[contract.driver]} · {contract.description}</span>
             <span>{contract.eligible ? "Ammesso" : "Escluso"} · Contratto {contract.contract}</span>
           </div>
+          <p className="text-muted-foreground" data-testid={`gettone-audit-contract-seller-${contract.itemId}`}>
+            Negozio: <span className="font-medium text-foreground">{formatAuditPdv(contract.pdv)}</span>
+            {" "}· Addetto: <span className="font-medium text-foreground">{contract.addetto || "Senza addetto"}</span>
+            {isOtherSeller && (
+              <span className="ml-1.5 inline-flex items-center rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-800 dark:text-amber-300">
+                Altro negozio/addetto
+              </span>
+            )}
+          </p>
           <p className="text-muted-foreground">
             {fmtDate(contract.eventDate)} · Stato operativo: {CJ_ITEM_STATE_LABELS[contract.state as keyof typeof CJ_ITEM_STATE_LABELS] ?? contract.state}
             {" "}· Esito: {economicStateDisplayLabel({ driver: contract.driver, economicState: contract.economicState })}
@@ -4186,7 +4201,8 @@ function GettoneAuditCustomerCard({ customer, mode, onOpenJourney }: {
             Smartphone: {contract.phoneReason}
           </p>}
         </div>
-      ))}
+        );
+      })}
     </div>
   </section>;
 }

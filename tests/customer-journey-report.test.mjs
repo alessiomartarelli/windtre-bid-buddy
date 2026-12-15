@@ -1467,6 +1467,13 @@ test('filterGettoneJourneysByFilters: filtrare per Negozio A o Addetto 1 mantien
     const audit = buildGettoneAuditDetails(rows, matched);
     assert.equal(audit.length, 1, `${label}: audit su 1 cliente`);
     assert.deepEqual(audit[0].tracks.sort(), ['energia', 'fisso'], `${label}: audit vede energia e fisso`);
+    const byId = new Map(audit[0].contracts.map((c) => [c.itemId, c]));
+    assert.equal(byId.get('i1')?.pdv, 'Negozio A', `${label}: SIM T0 espone il proprio negozio`);
+    assert.equal(byId.get('i1')?.addetto, 'Addetto 1', `${label}: SIM T0 espone il proprio addetto`);
+    assert.equal(byId.get('i2')?.pdv, 'Negozio B', `${label}: cross-sell energia espone il negozio venditore`);
+    assert.equal(byId.get('i2')?.addetto, 'Addetto 2', `${label}: cross-sell energia espone l'addetto venditore`);
+    assert.equal(byId.get('i3')?.pdv, 'Negozio B', `${label}: cross-sell fisso espone il negozio venditore`);
+    assert.equal(byId.get('i3')?.addetto, 'Addetto 2', `${label}: cross-sell fisso espone l'addetto venditore`);
   }
 
   // Filtrando per Negozio B o Addetto 2 (che hanno venduto solo cross-sell, nessuna SIM/coppia extra):
@@ -1625,4 +1632,53 @@ test('aggregateGettoneByAddetto, aggregateGettoneAddettiByPdv e gettoneDetailByA
   assert.equal(excelAdd2[1], 2, 'SIM = 2');
   assert.equal(excelAdd2[5], 40, 'Extra = 40');
   assert.equal(excelAdd2[11], 'Senza aperture base');
+});
+
+test('buildGettoneAuditDetails espone negozio e addetto venditore per ogni contratto cross-sell (origine e destinazione)', () => {
+  const T0 = '2026-07-05T00:00:00.000Z';
+  const T1 = '2026-08-12T00:00:00.000Z';
+  const rows = [
+    row({
+      itemId: 't0-sim', journeyId: 'j-audit', cliente: 'Giulia Bianchi', customerKey: 'CF-AUDIT',
+      pdv: 'Negozio Apertura', pdvOrigine: 'Negozio Apertura', pdvDestinazioneEffettiva: 'Dest Apertura',
+      addetto: 'Marco', driver: 'mobile', state: 'attivato', openedAt: T0, insertedAt: T0, eventDate: T0,
+      bisuiteSaleId: 's-open', bisuiteArticleId: 1, iccid: '89000000000000000099',
+    }),
+    row({
+      itemId: 'xs-energia', journeyId: 'j-audit', cliente: 'Giulia Bianchi', customerKey: 'CF-AUDIT',
+      pdv: 'Negozio Cross', pdvOrigine: 'Negozio Cross', pdvDestinazioneEffettiva: 'Dest Cross',
+      addetto: 'Sara', driver: 'energia', state: 'attivato', openedAt: T0, insertedAt: T1, eventDate: T1,
+      bisuiteSaleId: 's-xs1', bisuiteArticleId: 2,
+    }),
+    row({
+      itemId: 'xs-fisso', journeyId: 'j-audit', cliente: 'Giulia Bianchi', customerKey: 'CF-AUDIT',
+      pdv: '', pdvOrigine: null, pdvDestinazioneEffettiva: null,
+      addetto: '', driver: 'fisso', state: 'attivato', openedAt: T0, insertedAt: T1, eventDate: T1,
+      bisuiteSaleId: 's-xs2', bisuiteArticleId: 3,
+    }),
+  ];
+
+  const journeysOrigine = buildGettoneJourneys(rows, 'origine');
+  const auditOrigine = buildGettoneAuditDetails(rows, journeysOrigine, 'origine');
+  assert.equal(auditOrigine.length, 1);
+  const byIdOrig = new Map(auditOrigine[0].contracts.map((c) => [c.itemId, c]));
+  assert.deepEqual(
+    { pdv: byIdOrig.get('t0-sim')?.pdv, addetto: byIdOrig.get('t0-sim')?.addetto },
+    { pdv: 'Negozio Apertura', addetto: 'Marco' },
+  );
+  assert.deepEqual(
+    { pdv: byIdOrig.get('xs-energia')?.pdv, addetto: byIdOrig.get('xs-energia')?.addetto },
+    { pdv: 'Negozio Cross', addetto: 'Sara' },
+  );
+  assert.deepEqual(
+    { pdv: byIdOrig.get('xs-fisso')?.pdv, addetto: byIdOrig.get('xs-fisso')?.addetto },
+    { pdv: '', addetto: '' },
+  );
+
+  const journeysDest = buildGettoneJourneys(rows, 'destinazione');
+  const auditDest = buildGettoneAuditDetails(rows, journeysDest, 'destinazione');
+  const byIdDest = new Map(auditDest[0].contracts.map((c) => [c.itemId, c]));
+  assert.equal(byIdDest.get('t0-sim')?.pdv, 'Dest Apertura');
+  assert.equal(byIdDest.get('xs-energia')?.pdv, 'Dest Cross');
+  assert.equal(byIdDest.get('xs-fisso')?.pdv, CJ_NO_DESTINATION_FILTER_VALUE);
 });
