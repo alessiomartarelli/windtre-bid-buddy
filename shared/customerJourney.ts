@@ -419,6 +419,13 @@ export interface CjGettoneJourney extends CjGettoneBreakdown {
   // e premi extra delle coppie smartphone vendute qui. I valori base restano
   // assegnati al negozio di apertura.
   pdvAllocations?: CjGettonePdvAllocation[];
+  // Ripartizione per addetto (simmetrica a pdvAllocations): il ramo di apertura
+  // (gettone base e potenziale) resta sull'addetto della SIM T0, mentre ogni
+  // SIM aggiuntiva e coppia extra (+20 €) segue l'addetto che l'ha venduta.
+  addettoAllocations?: CjGettoneAddettoAllocation[];
+  // Ripartizione congiunta (negozio, addetto) per il sotto-dettaglio addetti
+  // per negozio, coerente con entrambe le classifiche.
+  pdvAddettoAllocations?: CjGettonePdvAddettoAllocation[];
   // Data attivazione SIM (T0), ISO string o null.
   openedAt: string | null;
   // Data di inserimento SIM (coorte del filtro a intervallo), ISO o null.
@@ -446,6 +453,31 @@ export interface CjGettoneJourney extends CjGettoneBreakdown {
 
 export interface CjGettonePdvAllocation {
   pdv: string;
+  simAttive: number;
+  openedHere: boolean;
+  extraCoppie: number;
+  extraStimato: number;
+  extraMaturato: number;
+  extraEsplicito: number;
+  extraPresunto: number;
+  extraConfermato: number;
+}
+
+export interface CjGettoneAddettoAllocation {
+  addetto: string;
+  simAttive: number;
+  openedHere: boolean;
+  extraCoppie: number;
+  extraStimato: number;
+  extraMaturato: number;
+  extraEsplicito: number;
+  extraPresunto: number;
+  extraConfermato: number;
+}
+
+export interface CjGettonePdvAddettoAllocation {
+  pdv: string;
+  addetto: string;
   simAttive: number;
   openedHere: boolean;
   extraCoppie: number;
@@ -596,16 +628,52 @@ export function buildGettoneJourneys(
         }
         return allocation;
       };
+      const addettoAllocations = new Map<string, CjGettoneAddettoAllocation>();
+      const ensureAddettoAllocation = (addetto: string): CjGettoneAddettoAllocation => {
+        const key = addetto.trim();
+        let allocation = addettoAllocations.get(key);
+        if (!allocation) {
+          allocation = {
+            addetto: key, simAttive: 0, openedHere: false,
+            extraCoppie: 0, extraStimato: 0, extraMaturato: 0,
+            extraEsplicito: 0, extraPresunto: 0, extraConfermato: 0,
+          };
+          addettoAllocations.set(key, allocation);
+        }
+        return allocation;
+      };
+      const pdvAddettoAllocations = new Map<string, CjGettonePdvAddettoAllocation>();
+      const ensurePdvAddettoAllocation = (pdv: string, addetto: string): CjGettonePdvAddettoAllocation => {
+        const pdvKey = pdv.trim();
+        const addettoKey = addetto.trim();
+        const compositeKey = `${pdvKey}\0${addettoKey}`;
+        let allocation = pdvAddettoAllocations.get(compositeKey);
+        if (!allocation) {
+          allocation = {
+            pdv: pdvKey, addetto: addettoKey, simAttive: 0, openedHere: false,
+            extraCoppie: 0, extraStimato: 0, extraMaturato: 0,
+            extraEsplicito: 0, extraPresunto: 0, extraConfermato: 0,
+          };
+          pdvAddettoAllocations.set(compositeKey, allocation);
+        }
+        return allocation;
+      };
       const openingPdv = e.mobilePdv || e.anyPdv;
+      const openingAddetto = e.mobileAddetto || e.anyAddetto;
       ensurePdvAllocation(openingPdv).openedHere = true;
+      ensureAddettoAllocation(openingAddetto).openedHere = true;
+      ensurePdvAddettoAllocation(openingPdv, openingAddetto).openedHere = true;
       const journeyRows = grouped.get(journeyId) ?? [];
       for (const row of journeyRows) {
-      const rowPdv = cjReportPdv(row, attribution);
+        const rowPdv = cjReportPdv(row, attribution);
+        const rowAddetto = (row.addetto ?? "").trim();
         if (row.driver === "mobile"
             && isCjMobileEligible(row)
             && isCjItemActive(row)
-            && pisteInWindow(row.eventDate, t0ByJourney.get(journeyId) ?? null)) {
+            && pisteInWindow(row.eventDate, t0Month)) {
           ensurePdvAllocation(rowPdv).simAttive += 1;
+          ensureAddettoAllocation(rowAddetto).simAttive += 1;
+          ensurePdvAddettoAllocation(rowPdv, rowAddetto).simAttive += 1;
         }
         if (row.driver !== "telefono") continue;
         const pair = phonesByJourney.get(journeyId)?.get(cjPhoneKey(row));
@@ -614,13 +682,19 @@ export function buildGettoneJourneys(
           ? journeyRows.find(candidate => candidate === pair.mobile)
           : undefined;
         const pairPdv = rowPdv || cjReportPdv(pairedMobile, attribution);
-        const allocation = ensurePdvAllocation(pairPdv);
-        allocation.extraCoppie += 1;
-        allocation.extraStimato += 20;
-        if (pair.paid) allocation.extraMaturato += 20;
-        if (pair.explicit) allocation.extraEsplicito += 20;
-        if (pair.paid && !pair.explicit) allocation.extraPresunto += 20;
-        if (pair.confirmed) allocation.extraConfermato += 20;
+        const pairAddetto = rowAddetto || (pairedMobile?.addetto ?? "").trim();
+        for (const allocation of [
+          ensurePdvAllocation(pairPdv),
+          ensureAddettoAllocation(pairAddetto),
+          ensurePdvAddettoAllocation(pairPdv, pairAddetto),
+        ]) {
+          allocation.extraCoppie += 1;
+          allocation.extraStimato += 20;
+          if (pair.paid) allocation.extraMaturato += 20;
+          if (pair.explicit) allocation.extraEsplicito += 20;
+          if (pair.paid && !pair.explicit) allocation.extraPresunto += 20;
+          if (pair.confirmed) allocation.extraConfermato += 20;
+        }
       }
       const fatturato = gettoneBase + extraStimato;
       const fatturatoMaturato = gettoneBaseMaturato + extraMaturato;
@@ -628,9 +702,13 @@ export function buildGettoneJourneys(
         journeyId,
         cliente: e.cliente,
         customerType: e.customerType,
-        pdv: e.mobilePdv || e.anyPdv,
-        addetto: e.mobileAddetto || e.anyAddetto,
+        pdv: openingPdv,
+        addetto: openingAddetto,
         pdvAllocations: Array.from(pdvAllocations.values()).sort((a, b) => a.pdv.localeCompare(b.pdv, "it")),
+        addettoAllocations: Array.from(addettoAllocations.values()).sort((a, b) => a.addetto.localeCompare(b.addetto, "it")),
+        pdvAddettoAllocations: Array.from(pdvAddettoAllocations.values()).sort((a, b) =>
+          a.pdv.localeCompare(b.pdv, "it") || a.addetto.localeCompare(b.addetto, "it"),
+        ),
         openedAt: e.openedAt,
         insertedAt: e.insertedAt,
         simAttive: e.simAttive,
@@ -929,6 +1007,134 @@ export function aggregateGettone(
     .sort((a, b) => b.fatturato - a.fatturato || b.clienti - a.clienti || a.label.localeCompare(b.label, "it"));
 }
 
+export function getCjAllowedPdvKeys(
+  filters: CjListFilters,
+  attribution: CjPdvAttribution = "origine",
+): Set<string> | null {
+  if (attribution === "destinazione") {
+    const dest = filters.pdvDestinazioneFilter ?? [];
+    return dest.length > 0 ? new Set(dest) : null;
+  }
+  const pdv = filters.pdvFilter ?? [];
+  const orig = filters.pdvOrigineFilter ?? [];
+  if (pdv.length > 0 && orig.length > 0) {
+    const origSet = new Set(orig);
+    return new Set(pdv.filter((p) => origSet.has(p)));
+  }
+  if (pdv.length > 0) return new Set(pdv);
+  if (orig.length > 0) return new Set(orig);
+  return null;
+}
+
+export function getCjAllowedAddettoKeys(filters: CjListFilters): Set<string> | null {
+  if (filters.addettoFilter && filters.addettoFilter !== "tutti") {
+    return new Set([filters.addettoFilter]);
+  }
+  return null;
+}
+
+/**
+ * Filtra le journey dell'Analisi gettoni a livello di cliente/journey senza
+ * troncare le piste cross-sell T0–T5 vendute da altri negozi o addetti.
+ * I facet di negozio/addetto considerano le righe che attribuiscono una SIM
+ * attiva o una coppia extra alla journey (più eventuale fallback di apertura),
+ * così il perimetro dei clienti selezionati resta coerente con le classifiche
+ * per negozio/addetto, mentre tipo cliente, ragione sociale, stato e ricerca
+ * guardano l'intera journey.
+ */
+export function filterGettoneJourneysByFilters(
+  rows: CjReportRow[],
+  journeys: CjGettoneJourney[],
+  filters: CjListFilters,
+): CjGettoneJourney[] {
+  const hasFilter =
+    filters.typeFilter !== "tutti" ||
+    (filters.pdvFilter?.length ?? 0) > 0 ||
+    (filters.pdvOrigineFilter?.length ?? 0) > 0 ||
+    (filters.pdvDestinazioneFilter?.length ?? 0) > 0 ||
+    !!(filters.ragioneSocialeFilter ?? "").trim() ||
+    filters.addettoFilter !== "tutti" ||
+    filters.stateFilter !== "tutti" ||
+    !!filters.search.trim();
+  if (!hasFilter) return journeys;
+
+  const journeyIdSet = new Set(journeys.map((j) => j.journeyId));
+  const grouped = new Map<string, CjReportRow[]>();
+  for (const r of rows) {
+    if (!journeyIdSet.has(r.journeyId)) continue;
+    const list = grouped.get(r.journeyId) ?? [];
+    list.push(r);
+    grouped.set(r.journeyId, list);
+  }
+
+  return journeys.filter((journey) => {
+    const journeyRows = grouped.get(journey.journeyId) ?? [];
+    const openedAt = journey.openedAt ?? journeyRows.find((r) => r.openedAt)?.openedAt ?? null;
+    const t0Month = cjT0Month(openedAt, journeyRows);
+    const phones = cjPhoneEligibility(journeyRows, t0Month, openedAt, journeyRows[0]?.triggerBisuiteId);
+
+    const pdvs = new Set<string>();
+    const pdvOrigini = new Set<string>();
+    const pdvDestinazioni = new Set<string>();
+    const addetti = new Set<string>();
+    const states = new Set<CjItemState | CjEconomicState>();
+    const searchParts = new Set<string>();
+    if (journey.cliente) searchParts.add(journey.cliente);
+    let ragioneSociale: string | null = null;
+
+    for (const r of journeyRows) {
+      if (!ragioneSociale && r.ragioneSociale) ragioneSociale = r.ragioneSociale;
+      if (r.state) states.add(r.state);
+      if (r.economicState) states.add(r.economicState);
+      for (const part of [r.cliente, r.ragioneSociale, r.customerKey, r.addetto, r.pdvOrigine, r.pdvDestinazioneEffettiva]) {
+        if (part) searchParts.add(part);
+      }
+
+      const isActiveEligibleMobile =
+        r.driver === "mobile" &&
+        isCjMobileEligible(r) &&
+        isCjItemActive(r) &&
+        pisteInWindow(r.eventDate, t0Month);
+      const isExtraPhone =
+        r.driver === "telefono" &&
+        phones.get(cjPhoneKey(r))?.kind === "extra";
+
+      if (isActiveEligibleMobile || isExtraPhone) {
+        if (r.pdv) pdvs.add(r.pdv);
+        if (r.pdvOrigine) pdvOrigini.add(r.pdvOrigine);
+        const dest = (r.pdvDestinazioneEffettiva ?? "").trim();
+        pdvDestinazioni.add(dest || CJ_NO_DESTINATION_FILTER_VALUE);
+        if (r.addetto) addetti.add(r.addetto);
+      }
+    }
+
+    // Fallback se la SIM mobile aveva negozio/addetto vuoti e buildGettoneJourneys
+    // ha ereditato `anyPdv`/`anyAddetto` da un'altra riga della journey.
+    if (pdvs.size === 0 && pdvOrigini.size === 0) {
+      for (const r of journeyRows) {
+        if (r.pdv) pdvs.add(r.pdv);
+        if (r.pdvOrigine) pdvOrigini.add(r.pdvOrigine);
+        const dest = (r.pdvDestinazioneEffettiva ?? "").trim();
+        pdvDestinazioni.add(dest || CJ_NO_DESTINATION_FILTER_VALUE);
+      }
+    }
+    if (addetti.size === 0 && journey.addetto) {
+      addetti.add(journey.addetto);
+    }
+
+    return matchesCjFilters({
+      customerType: journey.customerType,
+      pdvs: Array.from(pdvs),
+      pdvOrigini: Array.from(pdvOrigini),
+      pdvDestinazioni: Array.from(pdvDestinazioni),
+      ragioneSociale,
+      addetti: Array.from(addetti),
+      states: Array.from(states),
+      searchHay: Array.from(searchParts).join(" "),
+    }, filters);
+  });
+}
+
 /**
  * Aggregazione per negozio basata sull'attribuzione selezionata (origine o
  * destinazione effettiva): SIM e clienti seguono gli item venduti, il gettone
@@ -940,6 +1146,7 @@ export function aggregateGettoneByPdv(
   journeys: CjGettoneJourney[],
   saturationPct: number,
   addProducts: number = CJ_MAX_PISTE,
+  allowedPdvs: ReadonlySet<string> | null = null,
 ): CjGettoneGroup[] {
   const s = clampSaturation(saturationPct) / 100;
   const maxBasePerOpening = gettoneForPiste(CJ_MAX_PISTE);
@@ -971,6 +1178,7 @@ export function aggregateGettoneByPdv(
     for (const allocation of allocations) {
       if (!allocation.openedHere && allocation.simAttive <= 0 && allocation.extraCoppie <= 0) continue;
       const key = allocation.pdv.trim() || "—";
+      if (allowedPdvs && !allowedPdvs.has(key)) continue;
       let group = map.get(key);
       if (!group) {
         group = {
@@ -1038,19 +1246,130 @@ export function aggregateGettoneByPdv(
 }
 
 /**
+ * Aggregazione per addetto simmetrica a `aggregateGettoneByPdv`: il ramo di
+ * apertura (gettone base, potenziale e saturazione base) resta sull'addetto
+ * della SIM T0, mentre ogni SIM attiva aggiuntiva e ogni coppia extra (+20 €)
+ * viene accreditata all'addetto che l'ha venduta. I totali globali restano
+ * deduplicati per journey.
+ */
+export function aggregateGettoneByAddetto(
+  journeys: CjGettoneJourney[],
+  saturationPct: number,
+  addProducts: number = CJ_MAX_PISTE,
+  allowedAddetti: ReadonlySet<string> | null = null,
+): CjGettoneGroup[] {
+  const s = clampSaturation(saturationPct) / 100;
+  const maxBasePerOpening = gettoneForPiste(CJ_MAX_PISTE);
+  const extraBreakdownKeys = [
+    "extraCoppie", "extraStimato", "extraMaturato",
+    "extraEsplicito", "extraPresunto", "extraConfermato",
+  ] as const;
+  const map = new Map<string, {
+    label: string;
+    simAttivate: number;
+    activeJourneys: Set<string>;
+    openingJourneys: Set<string>;
+    productJourneys: Set<string>;
+    incremento: number;
+    breakdown: CjGettoneBreakdown;
+  }>();
+  const add = (target: CjGettoneBreakdown, key: keyof CjGettoneBreakdown, value: number) => {
+    target[key] += value;
+  };
+  for (const journey of journeys) {
+    const allocations = journey.addettoAllocations?.length
+      ? journey.addettoAllocations
+      : [{
+          addetto: journey.addetto, simAttive: journey.simAttive, openedHere: true,
+          extraCoppie: journey.extraCoppie, extraStimato: journey.extraStimato,
+          extraMaturato: journey.extraMaturato, extraEsplicito: journey.extraEsplicito,
+          extraPresunto: journey.extraPresunto, extraConfermato: journey.extraConfermato,
+        }];
+    for (const allocation of allocations) {
+      if (!allocation.openedHere && allocation.simAttive <= 0 && allocation.extraCoppie <= 0) continue;
+      const key = allocation.addetto.trim() || "—";
+      if (allowedAddetti && !allowedAddetti.has(key)) continue;
+      let group = map.get(key);
+      if (!group) {
+        group = {
+          label: allocation.addetto.trim() || "Senza addetto",
+          simAttivate: 0,
+          activeJourneys: new Set(),
+          openingJourneys: new Set(),
+          productJourneys: new Set(),
+          incremento: 0,
+          breakdown: {
+            gettoneBase: 0, gettoneBaseMaturato: 0, gettoneBaseEsplicito: 0,
+            gettoneBasePresunto: 0, gettoneBaseConfermato: 0, extraCoppie: 0,
+            extraStimato: 0, extraMaturato: 0, extraEsplicito: 0,
+            extraPresunto: 0, extraConfermato: 0,
+          },
+        };
+        map.set(key, group);
+      }
+      if (allocation.simAttive > 0) {
+        group.simAttivate += allocation.simAttive;
+        group.activeJourneys.add(journey.journeyId);
+      }
+      if (allocation.openedHere && !group.openingJourneys.has(journey.journeyId)) {
+        group.openingJourneys.add(journey.journeyId);
+        if (journey.pisteAttive >= 1) group.productJourneys.add(journey.journeyId);
+        group.incremento += gettoneIncremento(
+          journey.pisteAttive, journey.gettoneBase ?? journey.fatturato, addProducts,
+        );
+        add(group.breakdown, "gettoneBase", journey.gettoneBase);
+        add(group.breakdown, "gettoneBaseMaturato", journey.gettoneBaseMaturato);
+        add(group.breakdown, "gettoneBaseEsplicito", journey.gettoneBaseEsplicito);
+        add(group.breakdown, "gettoneBasePresunto", journey.gettoneBasePresunto);
+        add(group.breakdown, "gettoneBaseConfermato", journey.gettoneBaseConfermato);
+      }
+      for (const field of extraBreakdownKeys) {
+        add(group.breakdown, field, allocation[field]);
+      }
+    }
+  }
+  return Array.from(map.entries())
+    .map(([key, group]) => {
+      const breakdown = group.breakdown;
+      const potenzialeBaseTotale = group.openingJourneys.size * maxBasePerOpening;
+      const saturazionePotenzialePct = potenzialeBaseTotale > 0
+        ? (breakdown.gettoneBase / potenzialeBaseTotale) * 100
+        : null;
+      return {
+        key,
+        label: group.label,
+        simAttivate: group.simAttivate,
+        clienti: group.activeJourneys.size,
+        ramiSimAperti: group.openingJourneys.size + breakdown.extraCoppie,
+        conProdotti: group.productJourneys.size,
+        fatturato: breakdown.gettoneBase + breakdown.extraStimato,
+        fatturatoMaturato: breakdown.gettoneBaseMaturato + breakdown.extraMaturato,
+        ...breakdown,
+        potenziale: group.incremento * s,
+        potenzialeBaseTotale,
+        saturazionePotenzialePct,
+      };
+    })
+    .sort((a, b) => b.fatturato - a.fatturato || b.clienti - a.clienti || a.label.localeCompare(b.label, "it"));
+}
+
+/**
  * Classifica degli addetti che contribuiscono a ciascun negozio, coerente con
- * `aggregateGettoneByPdv`: per ogni negozio aggrega le stesse allocazioni
- * (apertura base + SIM attive + eventuali coppie extra vendute qui) raggruppate
- * per addetto apertura della journey, così i totali degli addetti riconciliano
- * esattamente con la riga del negozio.
+ * `aggregateGettoneByPdv` e `aggregateGettoneByAddetto`: per ogni coppia
+ * (negozio, addetto) aggrega apertura base + SIM attive + eventuali coppie
+ * extra vendute da quell'addetto in quel negozio, così i totali degli addetti
+ * riconciliano esattamente con la riga del negozio.
  */
 export function aggregateGettoneAddettiByPdv(
   journeys: CjGettoneJourney[],
   saturationPct: number,
   addProducts: number = CJ_MAX_PISTE,
+  opts?: { allowedPdvs?: ReadonlySet<string> | null; allowedAddetti?: ReadonlySet<string> | null },
 ): Map<string, CjGettoneGroup[]> {
   const s = clampSaturation(saturationPct) / 100;
   const maxBasePerOpening = gettoneForPiste(CJ_MAX_PISTE);
+  const allowedPdvs = opts?.allowedPdvs ?? null;
+  const allowedAddetti = opts?.allowedAddetti ?? null;
   const extraBreakdownKeys = [
     "extraCoppie", "extraStimato", "extraMaturato",
     "extraEsplicito", "extraPresunto", "extraConfermato",
@@ -1070,19 +1389,23 @@ export function aggregateGettoneAddettiByPdv(
   };
 
   for (const journey of journeys) {
-    const addettoKey = journey.addetto.trim() || "—";
-    const addettoLabel = journey.addetto.trim() || "Senza addetto";
-    const allocations = journey.pdvAllocations?.length
-      ? journey.pdvAllocations
-      : [{
-          pdv: journey.pdv, simAttive: journey.simAttive, openedHere: true,
-          extraCoppie: journey.extraCoppie, extraStimato: journey.extraStimato,
-          extraMaturato: journey.extraMaturato, extraEsplicito: journey.extraEsplicito,
-          extraPresunto: journey.extraPresunto, extraConfermato: journey.extraConfermato,
-        }];
+    const allocations: CjGettonePdvAddettoAllocation[] = journey.pdvAddettoAllocations?.length
+      ? journey.pdvAddettoAllocations
+      : journey.pdvAllocations?.length
+        ? journey.pdvAllocations.map((a) => ({ ...a, addetto: journey.addetto }))
+        : [{
+            pdv: journey.pdv, addetto: journey.addetto, simAttive: journey.simAttive, openedHere: true,
+            extraCoppie: journey.extraCoppie, extraStimato: journey.extraStimato,
+            extraMaturato: journey.extraMaturato, extraEsplicito: journey.extraEsplicito,
+            extraPresunto: journey.extraPresunto, extraConfermato: journey.extraConfermato,
+          }];
     for (const allocation of allocations) {
       if (!allocation.openedHere && allocation.simAttive <= 0 && allocation.extraCoppie <= 0) continue;
       const pdvKey = allocation.pdv.trim() || "—";
+      if (allowedPdvs && !allowedPdvs.has(pdvKey)) continue;
+      const addettoKey = allocation.addetto.trim() || "—";
+      if (allowedAddetti && !allowedAddetti.has(addettoKey)) continue;
+      const addettoLabel = allocation.addetto.trim() || "Senza addetto";
       let addettoMap = byPdv.get(pdvKey);
       if (!addettoMap) {
         addettoMap = new Map();
@@ -1467,6 +1790,59 @@ export function gettoneDetailByPdv(journeys: CjGettoneJourney[]): Map<string, Cj
     for (const allocation of allocations) {
       if (!allocation.openedHere && allocation.simAttive <= 0 && allocation.extraCoppie <= 0) continue;
       const key = allocation.pdv.trim() || "—";
+      const list = map.get(key) ?? [];
+      const breakdown: CjGettoneBreakdown = {
+        gettoneBase: allocation.openedHere ? journey.gettoneBase : 0,
+        gettoneBaseMaturato: allocation.openedHere ? journey.gettoneBaseMaturato : 0,
+        gettoneBaseEsplicito: allocation.openedHere ? journey.gettoneBaseEsplicito : 0,
+        gettoneBasePresunto: allocation.openedHere ? journey.gettoneBasePresunto : 0,
+        gettoneBaseConfermato: allocation.openedHere ? journey.gettoneBaseConfermato : 0,
+        extraCoppie: allocation.extraCoppie,
+        extraStimato: allocation.extraStimato,
+        extraMaturato: allocation.extraMaturato,
+        extraEsplicito: allocation.extraEsplicito,
+        extraPresunto: allocation.extraPresunto,
+        extraConfermato: allocation.extraConfermato,
+      };
+      list.push({
+        journeyId: journey.journeyId,
+        cliente: journey.cliente,
+        simAttive: allocation.simAttive,
+        pisteAttive: allocation.openedHere ? journey.pisteAttive : 0,
+        saturazionePct: allocation.openedHere ? simSaturationPct(journey.pisteAttive) : 0,
+        fatturato: breakdown.gettoneBase + breakdown.extraStimato,
+        fatturatoMaturato: breakdown.gettoneBaseMaturato + breakdown.extraMaturato,
+        ...breakdown,
+      });
+      map.set(key, list);
+    }
+  }
+  for (const list of Array.from(map.values())) {
+    list.sort((a, b) => b.saturazionePct - a.saturazionePct || a.cliente.localeCompare(b.cliente, "it"));
+  }
+  return map;
+}
+
+/**
+ * Dettaglio per addetto coerente con `aggregateGettoneByAddetto`: una stessa
+ * journey può comparire sotto addetti diversi se una seconda SIM o una coppia
+ * extra (+20 €) è stata venduta da un altro addetto; base/piste restano solo
+ * sull'addetto di apertura e ogni extra appare sotto chi ha venduto la coppia.
+ */
+export function gettoneDetailByAddetto(journeys: CjGettoneJourney[]): Map<string, CjGettoneDetailRow[]> {
+  const map = new Map<string, CjGettoneDetailRow[]>();
+  for (const journey of journeys) {
+    const allocations = journey.addettoAllocations?.length
+      ? journey.addettoAllocations
+      : [{
+          addetto: journey.addetto, simAttive: journey.simAttive, openedHere: true,
+          extraCoppie: journey.extraCoppie, extraStimato: journey.extraStimato,
+          extraMaturato: journey.extraMaturato, extraEsplicito: journey.extraEsplicito,
+          extraPresunto: journey.extraPresunto, extraConfermato: journey.extraConfermato,
+        }];
+    for (const allocation of allocations) {
+      if (!allocation.openedHere && allocation.simAttive <= 0 && allocation.extraCoppie <= 0) continue;
+      const key = allocation.addetto.trim() || "—";
       const list = map.get(key) ?? [];
       const breakdown: CjGettoneBreakdown = {
         gettoneBase: allocation.openedHere ? journey.gettoneBase : 0,

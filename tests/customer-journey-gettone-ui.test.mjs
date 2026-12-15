@@ -235,6 +235,7 @@ test('scenario 1: admin can expand a gettone row and see the saturation detail',
     assert.ok(detailText.includes('2/5'), 'detail row shows 2/5 piste attive');
     const diagnostics = page.getByTestId('cj-sim-diagnostics');
     await diagnostics.waitFor({ state: 'visible' });
+    await diagnostics.getByText('SIM valide nel periodo').waitFor({ state: 'visible', timeout: 15000 });
     assert.ok((await diagnostics.innerText()).includes('SIM valide nel periodo'));
     assert.ok((await diagnostics.innerText()).includes('Gettone calcolato su piste con esito positivo esplicito'));
     assert.ok((await diagnostics.innerText()).includes('non una prova di bonifico'));
@@ -1851,6 +1852,167 @@ test('scenario 13: Saturation tab ranking expands customer drill-down for Addett
       (await destDetail.getByTestId(`text-saturation-sim-saturazione-${jA}`).innerText()).trim(),
       '40%',
     );
+
+    await page.close();
+    await context.close();
+  } finally {
+    await browser.close().catch(() => {});
+    await cleanupOrg(pool, session);
+    await pool.end().catch(() => {});
+  }
+});
+
+// ---------------------------------------------------------------------------
+// SCENARIO 14 (Task #712): saturazione cliente completo sotto filtri Negozio /
+// Addetto + accredito per addetto di SIM aggiuntive e coppie extra (+20 €),
+// sotto-dettaglio addetti del negozio, audit contratti ed export Excel.
+// ---------------------------------------------------------------------------
+test('scenario 14: full-customer saturation survives store/operator filters and extra SIM+smartphone pairs credit the selling operator', async () => {
+  const pool = await newPool();
+  const session = await signup({ prefix: 'cj_gettone_ui', fullName: 'CJ Task 712', organizationName: uniq('CJTask712') });
+  const browser = await launchBrowser();
+  try {
+    await setCjTriggerDate(pool, session.orgId, '2026-01-01');
+    const tag = crypto.randomBytes(3).toString('hex').toUpperCase();
+    const PDV_A = `PDV APERTURA ${tag}`;
+    const PDV_B = `PDV CROSSSELL ${tag}`;
+    const ADD_1 = `ADDETTO UNO ${tag}`;
+    const ADD_2 = `ADDETTO DUE ${tag}`;
+
+    // Cliente 1: SIM T0 in PDV_A / ADD_1; cross-sell Energia + Fisso (2 piste => 30 €, 40% saturazione)
+    // venduti in PDV_B / ADD_2 nella finestra T0–T5.
+    const jCross = await seedJourney(pool, session.orgId, {
+      customerKey: uniq('CFCROSS').toUpperCase(),
+      nome: 'Cliente CrossSell',
+      addetto: ADD_1,
+      pdv: PDV_A,
+      pdvOrigine: PDV_A,
+      items: [
+        { driver: 'mobile', state: 'inserito', pdvOrigine: PDV_A, addetto: ADD_1, cjTriggerMobile: true },
+        { driver: 'energia', state: 'inserito', pdvOrigine: PDV_B, addetto: ADD_2, importo: '50.00' },
+        { driver: 'fisso', state: 'inserito', pdvOrigine: PDV_B, addetto: ADD_2, importo: '30.00' },
+      ],
+    });
+
+    // Cliente 2: SIM T0 in PDV_A / ADD_1 (0 piste base); seconda SIM + smartphone extra (+20 €)
+    // venduti da ADD_2 nello stesso PDV_A.
+    const extraSaleId = crypto.randomInt(100000, 900000);
+    const extraIccid = `8939000000${crypto.randomInt(10000000, 99999999)}`;
+    const jExtra = await seedJourney(pool, session.orgId, {
+      customerKey: uniq('CFEXTRA').toUpperCase(),
+      nome: 'Cliente CoppiaExtra',
+      addetto: ADD_1,
+      pdv: PDV_A,
+      pdvOrigine: PDV_A,
+      items: [
+        { driver: 'mobile', state: 'inserito', pdvOrigine: PDV_A, addetto: ADD_1, cjTriggerMobile: true },
+        { driver: 'mobile', state: 'inserito', pdvOrigine: PDV_A, addetto: ADD_2, bisuiteSaleId: extraSaleId, iccid: extraIccid },
+        { driver: 'telefono', state: 'inserito', pdvOrigine: PDV_A, addetto: ADD_2, bisuiteSaleId: extraSaleId, iccid: extraIccid, categoria: 'TELEFONIA', tipologia: 'SMARTPHONE' },
+      ],
+    });
+
+    const context = await newAuthedContext(browser, session);
+    const page = await openAnalisiByAddetto(context);
+
+    // 1) Vista Addetto senza filtri: ADD_1 ha le 2 aperture base (2 SIM, base 30 €, extra 0 €),
+    // ADD_2 ha la 2ª SIM + coppia extra (1 SIM, base 0 €, extra 20 €, saturazione "—").
+    await page.getByTestId(`row-gettone-${ADD_1}`).waitFor({ state: 'visible', timeout: 15000 });
+    await page.getByTestId(`row-gettone-${ADD_2}`).waitFor({ state: 'visible', timeout: 10000 });
+    assert.equal((await page.getByTestId(`text-gettone-sim-${ADD_1}`).innerText()).trim(), '2');
+    assert.match(await page.getByTestId(`text-gettone-fatturato-${ADD_1}`).innerText(), /30\s*€/);
+    assert.match(await page.getByTestId(`text-gettone-fatturato-${ADD_1}`).innerText(), /extra\s+—|extra\s+0/i);
+    assert.equal((await page.getByTestId(`text-gettone-sim-${ADD_2}`).innerText()).trim(), '1');
+    assert.match(await page.getByTestId(`text-gettone-fatturato-${ADD_2}`).innerText(), /20\s*€/);
+    assert.match(await page.getByTestId(`text-gettone-fatturato-${ADD_2}`).innerText(), /extra\s+20\s*€\s*\(1\)/i);
+    assert.equal((await page.getByTestId(`text-gettone-saturazione-${ADD_2}`).innerText()).trim(), '—');
+
+    // Totali globali deduplicati: 3 SIM, 2 clienti unici, 3 rami SIM (2 iniziali + 1 extra), 50 € stimato.
+    assert.equal((await page.getByTestId('text-gettone-sim').innerText()).trim(), '3');
+    assert.equal((await page.getByTestId('text-gettone-clienti').innerText()).trim(), '2');
+    assert.equal((await page.getByTestId('text-gettone-rami-sim').innerText()).trim(), '3');
+    assert.match(await page.getByTestId('text-gettone-fatturato').innerText(), /50\s*€/);
+
+    // Export Excel in vista Addetto riflette l'accredito su ADD_2 e la saturazione completa di ADD_1.
+    const [xlsxDownload] = await Promise.all([
+      page.waitForEvent('download'),
+      page.getByTestId('button-export-gettone-excel').click(),
+    ]);
+    const xlsxPath = await xlsxDownload.path();
+    const wb = XLSX.read(fs.readFileSync(xlsxPath), { type: 'buffer' });
+    const rows = XLSX.utils.sheet_to_json(wb.Sheets['Analisi gettoni'], { header: 1 });
+    const add1Row = rows.find((r) => r[0] === ADD_1);
+    const add2Row = rows.find((r) => r[0] === ADD_2);
+    assert.ok(add1Row && add2Row, 'both operators must appear in Excel export');
+    assert.equal(add1Row[1], 2);
+    assert.equal(add1Row[4], 30);
+    assert.equal(add1Row[5], 0);
+    assert.equal(add2Row[1], 1);
+    assert.equal(add2Row[4], 0);
+    assert.equal(add2Row[5], 20);
+    assert.equal(add2Row[11], 'Senza aperture base');
+
+    // 2) Filtro per Addetto = ADD_1: sparisce ADD_2 (nessuna riga spuria), ma il cross-sell
+    // di Cliente CrossSell (Energia + Fisso venduti da ADD_2 in PDV_B) resta intatto (2/5, 40%, 30 €)!
+    await page.getByTestId('select-filter-operatore').click();
+    await page.getByTestId(`option-operatore-${ADD_1}`).click();
+    await page.getByTestId(`row-gettone-${ADD_2}`).waitFor({ state: 'detached', timeout: 10000 });
+    await page.getByTestId(`row-gettone-${ADD_1}`).waitFor({ state: 'visible', timeout: 10000 });
+    assert.match(await page.getByTestId(`text-gettone-fatturato-${ADD_1}`).innerText(), /30\s*€/);
+    await page.getByTestId(`row-gettone-${ADD_1}`).click();
+    const add1Detail = page.getByTestId(`row-gettone-detail-${ADD_1}`);
+    await add1Detail.waitFor({ state: 'visible', timeout: 10000 });
+    assert.equal(
+      (await add1Detail.getByTestId(`text-gettone-sim-saturazione-${jCross}`).innerText()).trim(),
+      '40%',
+      'cross-sell sold by ADD_2/PDV_B must remain intact when filtering by ADD_1',
+    );
+    await page.getByTestId(`row-gettone-${ADD_1}`).click();
+
+    // 3) Filtro per Addetto = ADD_2: compare SOLO ADD_2 con la coppia extra (+20 €), nessuna riga spuria per ADD_1.
+    await page.getByTestId('select-filter-operatore').click();
+    await page.getByTestId(`option-operatore-${ADD_2}`).click();
+    await page.getByTestId(`row-gettone-${ADD_1}`).waitFor({ state: 'detached', timeout: 10000 });
+    await page.getByTestId(`row-gettone-${ADD_2}`).waitFor({ state: 'visible', timeout: 10000 });
+    assert.equal((await page.getByTestId(`text-gettone-sim-${ADD_2}`).innerText()).trim(), '1');
+    assert.match(await page.getByTestId(`text-gettone-fatturato-${ADD_2}`).innerText(), /20\s*€/);
+    await page.getByTestId(`row-gettone-${ADD_2}`).click();
+    const add2Detail = page.getByTestId(`row-gettone-detail-${ADD_2}`);
+    await add2Detail.waitFor({ state: 'visible', timeout: 10000 });
+    await add2Detail.getByTestId(`row-gettone-sim-${jExtra}`).waitFor({ state: 'visible', timeout: 10000 });
+
+    // 4) Azzera filtri, filtra per Negozio = PDV_A in vista Negozio:
+    // solo PDV_A compare, il cross-sell di PDV_B resta intatto e il dialogo audit lo riconcilia!
+    await page.getByTestId('button-reset-filters').click();
+    await page.getByTestId('button-gettone-dim-negozio').click();
+    await page.getByTestId('select-filter-negozio').click();
+    await page.getByTestId(`option-select-filter-negozio-${PDV_A}`).click();
+    await page.keyboard.press('Escape');
+    await page.getByTestId(`row-gettone-${PDV_A}`).waitFor({ state: 'visible', timeout: 10000 });
+    assert.equal(await page.getByTestId(`row-gettone-${PDV_B}`).count(), 0, 'no spurious PDV_B row');
+    assert.equal((await page.getByTestId(`text-gettone-sim-${PDV_A}`).innerText()).trim(), '3');
+    assert.match(await page.getByTestId(`text-gettone-fatturato-${PDV_A}`).innerText(), /50\s*€/);
+
+    await page.getByTestId('button-gettone-open-estimated-detail').click();
+    const auditDialog = page.getByTestId('dialog-gettone-detail');
+    await auditDialog.waitFor({ state: 'visible', timeout: 10000 });
+    const auditText = await auditDialog.innerText();
+    assert.ok(auditText.includes('Energia: 1 contratti'), 'audit must include cross-sell Energia from PDV_B');
+    assert.ok(auditText.includes('Fisso: 1 contratti'), 'audit must include cross-sell Fisso from PDV_B');
+    await page.keyboard.press('Escape');
+    await auditDialog.waitFor({ state: 'detached' });
+
+    // 5) Tab Saturazione → Negozi → espandi PDV_A: sotto-dettaglio addetti mostra sia ADD_1 (30 €) sia ADD_2 (20 €).
+    await page.getByTestId('button-gettone-dim-saturazione').click();
+    await page.getByTestId('button-saturation-entity-negozio').click();
+    await page.getByTestId(`row-saturation-${PDV_A}`).click();
+    const satDetail = page.getByTestId(`detail-saturation-${PDV_A}`);
+    await satDetail.waitFor({ state: 'visible', timeout: 10000 });
+    const pdvAdd1 = satDetail.getByTestId(`pdv-addetto-saturation-row-${PDV_A}-${ADD_1}`);
+    const pdvAdd2 = satDetail.getByTestId(`pdv-addetto-saturation-row-${PDV_A}-${ADD_2}`);
+    await pdvAdd1.waitFor({ state: 'visible', timeout: 10000 });
+    await pdvAdd2.waitFor({ state: 'visible', timeout: 10000 });
+    assert.match(await pdvAdd1.innerText(), /30\s*€/);
+    assert.match(await pdvAdd2.innerText(), /20\s*€/);
 
     await page.close();
     await context.close();

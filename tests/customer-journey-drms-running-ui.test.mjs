@@ -26,7 +26,7 @@ test('DRMS running: pulsante disabilitato durante il run, riabilitato e refetch 
     await pool.end();
   });
 
-  await setCjTriggerDate(pool, orgId, '2026-01-01');
+  await setCjTriggerDate(pool, orgId, '2026-07-01');
   const journeyId = await seedJourney(pool, orgId, {
     customerKey: 'RSSMRA80A01H501U', nome: 'Mario Prima', openedAt: '2026-07-11T00:00:00.000Z', dataInserimento: '2026-07-11T10:00:00.000Z',
     items: [{ driver: 'mobile' }],

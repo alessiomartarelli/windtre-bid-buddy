@@ -5,8 +5,8 @@ import { MOBILE_CATEGORIES, CJ_NO_DESTINATION_FILTER_VALUE, driverFromCategory, 
 import { computeDrmsOutcomes, applyOutcomeToState, DRMS_OUTCOME_FIELD_KEYS, type DrmsOutcomeRow, type DrmsOutcomeItem, type DrmsOutcomeSummary } from "@shared/customerJourneyDrms";
 import type { CjCohortData, CjCohortRow } from "@shared/customerJourneyCohorts";
 import { CJ_PRESUMED_PAID_DRIVERS } from "@shared/customerJourney";
-import { paginateCjMobileSources, matchesDiagnosticFilters, reconcileCjMobile, type CjMobileSource, type CjSimDiagnosticPage } from "@shared/customerJourneyDiagnostics";
-import { buildGettoneJourneys, filterGettoneByInsertDate, filterGettoneByDate, type CjListFilters } from "@shared/customerJourney";
+import { paginateCjMobileSources, reconcileCjMobile, type CjMobileSource, type CjSimDiagnosticPage } from "@shared/customerJourneyDiagnostics";
+import { buildGettoneJourneys, filterGettoneByInsertDate, filterGettoneByDate, filterGettoneJourneysByFilters, type CjListFilters } from "@shared/customerJourney";
 import { createHash } from "node:crypto";
 import { CjSimDiagnosticCache } from "./cjSimDiagnosticCache";
 import { extractPdvDestinazione } from "../shared/pdvView";
@@ -2259,7 +2259,7 @@ export class DatabaseStorage implements IStorage {
         (cfg?.config as Record<string, unknown> | undefined)?.customerJourneyTriggerDate,
       ) ?? CJ_DEFAULT_TRIGGER_DATE);
       const selected = filterGettoneByInsertDate(filterGettoneByDate(
-        buildGettoneJourneys(rows.filter(r => matchesDiagnosticFilters(r, filters))), trigger, null,
+        filterGettoneJourneysByFilters(rows, buildGettoneJourneys(rows), filters), trigger, null,
       ), from || null, to || null);
       const hash = createHash("sha256");
       hash.update(JSON.stringify({ orgId, addettiFilter, filters, from, to, trigger, rows }));

@@ -149,6 +149,8 @@ test('Task #482 — contrasto scuro su Dashboard Gara, CdG e Customer Journey co
       nome: 'Cliente Contrasto',
       addetto: 'Addetto Contrasto',
       pdv: 'Negozio Contrasto',
+      openedAt: '2026-07-15T10:00:00.000Z',
+      dataInserimento: '2026-07-15T10:00:00.000Z',
       items: [
         { driver: 'mobile', state: 'attivato', importo: '9.99' },
         { driver: 'fisso', state: 'inserito' },

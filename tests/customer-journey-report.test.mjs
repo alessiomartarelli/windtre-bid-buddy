@@ -29,10 +29,16 @@ const {
   gettoneForPiste,
   gettoneIncremento,
   buildGettoneJourneys,
+  buildGettoneAuditDetails,
   filterGettoneByDate,
   filterGettoneByInsertDate,
+  filterGettoneJourneysByFilters,
+  getCjAllowedPdvKeys,
+  getCjAllowedAddettoKeys,
   aggregateGettone,
   aggregateGettoneByPdv,
+  aggregateGettoneByAddetto,
+  aggregateGettoneAddettiByPdv,
   gettoneTotals,
   sortGettoneGroups,
   classifySaturationQuadrants,
@@ -41,6 +47,7 @@ const {
   simSaturationPct,
   gettoneDetailByKey,
   gettoneDetailByPdv,
+  gettoneDetailByAddetto,
   classifyDriverPhase,
   summarizeDriversWithPhase,
   monthOfIso,
@@ -1392,4 +1399,230 @@ test('classifySaturationQuadrants: assegna i 4 quadranti rispetto alle medie e s
   // Coorte singolo elemento: uguale alla media => top_performer
   const single = classifySaturationQuadrants([mk('Unico', 240, 60)]);
   assert.equal(single.points[0].quadrant, 'top_performer');
+});
+
+// ===========================================================================
+// TASK #712: Saturazione cliente completo e coppie SIM+smartphone per addetto
+// ===========================================================================
+test('filterGettoneJourneysByFilters: filtrare per Negozio A o Addetto 1 mantiene intatto il cross-sell T0–T5 di Negozio B / Addetto 2', () => {
+  const T0 = '2026-07-05T00:00:00.000Z';
+  const T2 = '2026-09-10T00:00:00.000Z';
+  const rows = [
+    // Cliente 1: SIM T0 in Negozio A / Addetto 1, cross-sell Energia + Fisso in Negozio B / Addetto 2 (entro T5)
+    row({
+      itemId: 'i1', journeyId: 'j1', cliente: 'Mario Rossi', customerKey: 'CF1',
+      customerType: 'azienda', ragioneSociale: 'Alfa Srl',
+      pdv: 'Negozio A', pdvOrigine: 'Negozio A', pdvDestinazioneEffettiva: 'Dest A',
+      addetto: 'Addetto 1', driver: 'mobile', state: 'attivato', economicState: null,
+      openedAt: T0, insertedAt: T0, eventDate: T0, bisuiteSaleId: 's1', iccid: '8901',
+    }),
+    row({
+      itemId: 'i2', journeyId: 'j1', cliente: 'Mario Rossi', customerKey: 'CF1',
+      customerType: 'azienda', ragioneSociale: 'Alfa Srl',
+      pdv: 'Negozio B', pdvOrigine: 'Negozio B', pdvDestinazioneEffettiva: 'Dest B',
+      addetto: 'Addetto 2', driver: 'energia', state: 'attivato', economicState: 'pagato',
+      openedAt: T0, insertedAt: T2, eventDate: T2, bisuiteSaleId: 's2',
+    }),
+    row({
+      itemId: 'i3', journeyId: 'j1', cliente: 'Mario Rossi', customerKey: 'CF1',
+      customerType: 'azienda', ragioneSociale: 'Alfa Srl',
+      pdv: 'Negozio B', pdvOrigine: 'Negozio B', pdvDestinazioneEffettiva: 'Dest B',
+      addetto: 'Addetto 2', driver: 'fisso', state: 'attivato', economicState: null,
+      openedAt: T0, insertedAt: T2, eventDate: T2, bisuiteSaleId: 's3',
+    }),
+    // Cliente 2: solo su Negozio C / Addetto 3 (deve essere escluso dai filtri su A/1)
+    row({
+      itemId: 'i4', journeyId: 'j2', cliente: 'Luigi Verdi', customerKey: 'CF2',
+      customerType: 'privato', ragioneSociale: null,
+      pdv: 'Negozio C', pdvOrigine: 'Negozio C', pdvDestinazioneEffettiva: null,
+      addetto: 'Addetto 3', driver: 'mobile', state: 'inserito', economicState: null,
+      openedAt: T0, insertedAt: T0, eventDate: T0, bisuiteSaleId: 's4', iccid: '8902',
+    }),
+  ];
+  const baseFilters = {
+    typeFilter: 'tutti', pdvFilter: [], pdvOrigineFilter: [], pdvDestinazioneFilter: [],
+    ragioneSocialeFilter: '', addettoFilter: 'tutti', stateFilter: 'tutti', search: '',
+  };
+
+  const allJourneys = buildGettoneJourneys(rows, 'origine');
+  for (const [label, filters] of [
+    ['pdvFilter Negozio A', { ...baseFilters, pdvFilter: ['Negozio A'] }],
+    ['pdvOrigineFilter Negozio A', { ...baseFilters, pdvOrigineFilter: ['Negozio A'] }],
+    ['pdvDestinazioneFilter Dest A', { ...baseFilters, pdvDestinazioneFilter: ['Dest A'] }],
+    ['addettoFilter Addetto 1', { ...baseFilters, addettoFilter: 'Addetto 1' }],
+    ['stateFilter pagato (solo sul cross-sell)', { ...baseFilters, stateFilter: 'pagato' }],
+    ['ragioneSocialeFilter Alfa', { ...baseFilters, ragioneSocialeFilter: 'alfa' }],
+    ['typeFilter azienda', { ...baseFilters, typeFilter: 'azienda' }],
+    ['search Mario', { ...baseFilters, search: 'mario' }],
+  ]) {
+    const matched = filterGettoneJourneysByFilters(rows, allJourneys, filters);
+    assert.equal(matched.length, 1, `${label}: deve selezionare solo j1`);
+    assert.equal(matched[0].journeyId, 'j1', label);
+    assert.equal(matched[0].pisteAttive, 2, `${label}: energia + fisso del Negozio B/Addetto 2 restano intatte`);
+    assert.equal(matched[0].gettoneBase, 30, `${label}: 2 piste => 30 €`);
+    assert.equal(matched[0].potenzialePieno, 90, `${label}: 120 - 30 = 90 €`);
+    assert.equal(simSaturationPct(matched[0].pisteAttive), 40, `${label}: saturazione cliente 40%`);
+
+    // Audit contratti: riceve tutte le righe della journey selezionata e riconcilia le 2 piste
+    const audit = buildGettoneAuditDetails(rows, matched);
+    assert.equal(audit.length, 1, `${label}: audit su 1 cliente`);
+    assert.deepEqual(audit[0].tracks.sort(), ['energia', 'fisso'], `${label}: audit vede energia e fisso`);
+  }
+
+  // Filtrando per Negozio B o Addetto 2 (che hanno venduto solo cross-sell, nessuna SIM/coppia extra):
+  // nessun cliente orfano nei KPI che poi sparirebbe dalla classifica filtrata.
+  assert.equal(
+    filterGettoneJourneysByFilters(rows, allJourneys, { ...baseFilters, pdvFilter: ['Negozio B'] }).length,
+    0,
+    'Negozio B senza SIM/coppie extra non produce clienti orfani in Analisi gettoni',
+  );
+  assert.equal(
+    filterGettoneJourneysByFilters(rows, allJourneys, { ...baseFilters, addettoFilter: 'Addetto 2' }).length,
+    0,
+    'Addetto 2 senza SIM/coppie extra non produce clienti orfani in Analisi gettoni',
+  );
+});
+
+test('aggregateGettoneByAddetto, aggregateGettoneAddettiByPdv e gettoneDetailByAddetto accreditano SIM aggiuntive e coppie extra (+20 €) all addetto che le vende', async () => {
+  const { gettoneAnalysisExcelBody } = await import('../shared/customerJourneyExport.ts');
+  const T0 = '2026-07-05T00:00:00.000Z';
+  const T1 = '2026-08-10T00:00:00.000Z';
+  const rows = [
+    // Cliente 1: apertura T0 in Negozio A con Addetto 1 + Energia (1 pista => base 20 €)
+    row({
+      itemId: 'c1-m1', journeyId: 'j1', cliente: 'Cliente Uno', customerKey: 'CF1',
+      pdv: 'Negozio A', pdvOrigine: 'Negozio A', addetto: 'Addetto 1',
+      driver: 'mobile', state: 'attivato', openedAt: T0, insertedAt: T0, eventDate: T0,
+      bisuiteSaleId: 's1', bisuiteArticleId: 1, iccid: '89000000000000000001',
+    }),
+    row({
+      itemId: 'c1-e1', journeyId: 'j1', cliente: 'Cliente Uno', customerKey: 'CF1',
+      pdv: 'Negozio A', pdvOrigine: 'Negozio A', addetto: 'Addetto 1',
+      driver: 'energia', state: 'attivato', openedAt: T0, insertedAt: T0, eventDate: T0,
+      bisuiteSaleId: 's1', bisuiteArticleId: 2,
+    }),
+    // Seconda SIM + smartphone extra (+20 €) venduti da Addetto 2 in Negozio B
+    row({
+      itemId: 'c1-m2', journeyId: 'j1', cliente: 'Cliente Uno', customerKey: 'CF1',
+      pdv: 'Negozio B', pdvOrigine: 'Negozio B', addetto: 'Addetto 2',
+      driver: 'mobile', state: 'attivato', openedAt: T0, insertedAt: T1, eventDate: T1,
+      bisuiteSaleId: 's2', bisuiteArticleId: 3, iccid: '89000000000000000002',
+    }),
+    row({
+      itemId: 'c1-p2', journeyId: 'j1', cliente: 'Cliente Uno', customerKey: 'CF1',
+      pdv: 'Negozio B', pdvOrigine: 'Negozio B', addetto: 'Addetto 2',
+      driver: 'telefono', state: 'attivato', openedAt: T0, insertedAt: T1, eventDate: T1,
+      bisuiteSaleId: 's2', bisuiteArticleId: 4, iccid: '89000000000000000002',
+      categoria: 'TELEFONIA', tipologia: 'SMARTPHONE',
+    }),
+    // Cliente 2: apertura T0 in Negozio A con Addetto 1, seconda SIM + smartphone extra nello STESSO Negozio A con Addetto 2
+    row({
+      itemId: 'c2-m1', journeyId: 'j2', cliente: 'Cliente Due', customerKey: 'CF2',
+      pdv: 'Negozio A', pdvOrigine: 'Negozio A', addetto: 'Addetto 1',
+      driver: 'mobile', state: 'attivato', openedAt: T0, insertedAt: T0, eventDate: T0,
+      bisuiteSaleId: 's3', bisuiteArticleId: 5, iccid: '89000000000000000003',
+    }),
+    row({
+      itemId: 'c2-m2', journeyId: 'j2', cliente: 'Cliente Due', customerKey: 'CF2',
+      pdv: 'Negozio A', pdvOrigine: 'Negozio A', addetto: 'Addetto 2',
+      driver: 'mobile', state: 'attivato', openedAt: T0, insertedAt: T1, eventDate: T1,
+      bisuiteSaleId: 's4', bisuiteArticleId: 6, iccid: '89000000000000000004',
+    }),
+    row({
+      itemId: 'c2-p2', journeyId: 'j2', cliente: 'Cliente Due', customerKey: 'CF2',
+      pdv: 'Negozio A', pdvOrigine: 'Negozio A', addetto: 'Addetto 2',
+      driver: 'telefono', state: 'attivato', openedAt: T0, insertedAt: T1, eventDate: T1,
+      bisuiteSaleId: 's4', bisuiteArticleId: 7, iccid: '89000000000000000004',
+      categoria: 'TELEFONIA', tipologia: 'SMARTPHONE',
+    }),
+  ];
+
+  const journeys = buildGettoneJourneys(rows, 'origine');
+  const totals = gettoneTotals(journeys, 100);
+  // Totali globali deduplicati: 2 clienti, 4 SIM, 2 aperture + 2 coppie extra = 4 rami, base 20 €, extra 40 €, totale 60 €
+  assert.equal(totals.clienti, 2);
+  assert.equal(totals.simAttivate, 4);
+  assert.equal(totals.ramiSimAperti, 4);
+  assert.equal(totals.gettoneBase, 20);
+  assert.equal(totals.extraCoppie, 2);
+  assert.equal(totals.extraStimato, 40);
+  assert.equal(totals.fatturato, 60);
+
+  // Classifica per Addetto
+  const byAddetto = aggregateGettoneByAddetto(journeys, 100);
+  const add1 = byAddetto.find((g) => g.key === 'Addetto 1');
+  const add2 = byAddetto.find((g) => g.key === 'Addetto 2');
+  assert.ok(add1 && add2, 'entrambi gli addetti presenti');
+  assert.equal(add1.simAttivate, 2);
+  assert.equal(add1.clienti, 2);
+  assert.equal(add1.ramiSimAperti, 2, '2 aperture base, 0 extra');
+  assert.equal(add1.gettoneBase, 20);
+  assert.equal(add1.extraCoppie, 0);
+  assert.equal(add1.extraStimato, 0);
+  assert.equal(add1.fatturato, 20);
+  assert.equal(add1.potenzialeBaseTotale, 240);
+
+  assert.equal(add2.simAttivate, 2, 'entrambe le SIM aggiuntive su Addetto 2');
+  assert.equal(add2.clienti, 2);
+  assert.equal(add2.ramiSimAperti, 2, '0 aperture base + 2 rami extra');
+  assert.equal(add2.gettoneBase, 0);
+  assert.equal(add2.extraCoppie, 2);
+  assert.equal(add2.extraStimato, 40);
+  assert.equal(add2.fatturato, 40);
+  assert.equal(add2.potenzialeBaseTotale, 0);
+  assert.equal(add2.saturazionePotenzialePct, null);
+
+  // Riconciliazione somma addetti == totali globali (SIM, base, extra, fatturato)
+  assert.equal(add1.simAttivate + add2.simAttivate, totals.simAttivate);
+  assert.equal(add1.gettoneBase + add2.gettoneBase, totals.gettoneBase);
+  assert.equal(add1.extraStimato + add2.extraStimato, totals.extraStimato);
+  assert.equal(add1.fatturato + add2.fatturato, totals.fatturato);
+
+  // Dettaglio per Addetto
+  const detailAdd1 = gettoneDetailByAddetto(journeys).get('Addetto 1');
+  const detailAdd2 = gettoneDetailByAddetto(journeys).get('Addetto 2');
+  assert.equal(detailAdd1.find((r) => r.journeyId === 'j1').gettoneBase, 20);
+  assert.equal(detailAdd1.find((r) => r.journeyId === 'j1').extraStimato, 0);
+  assert.equal(detailAdd2.find((r) => r.journeyId === 'j1').gettoneBase, 0);
+  assert.equal(detailAdd2.find((r) => r.journeyId === 'j1').extraStimato, 20);
+  assert.equal(detailAdd2.find((r) => r.journeyId === 'j1').simAttive, 1);
+
+  // Sotto-dettaglio addetti per negozio: in Negozio A ci sono sia Addetto 1 (2 SIM, 20 € base)
+  // sia Addetto 2 (1 SIM, 20 € extra), e la somma riconcilia con Negozio A (3 SIM, 40 €)!
+  const byPdv = aggregateGettoneByPdv(journeys, 100);
+  const pdvA = byPdv.find((g) => g.key === 'Negozio A');
+  const addettiInPdvA = aggregateGettoneAddettiByPdv(journeys, 100).get('Negozio A');
+  assert.equal(addettiInPdvA.length, 2);
+  assert.equal(addettiInPdvA.reduce((s, g) => s + g.simAttivate, 0), pdvA.simAttivate);
+  assert.equal(addettiInPdvA.reduce((s, g) => s + g.gettoneBase, 0), pdvA.gettoneBase);
+  assert.equal(addettiInPdvA.reduce((s, g) => s + g.extraStimato, 0), pdvA.extraStimato);
+  assert.equal(addettiInPdvA.reduce((s, g) => s + g.fatturato, 0), pdvA.fatturato);
+
+  // Filtro di perimetro: nessuna riga spuria di altri negozi o addetti
+  const baseFilters = {
+    typeFilter: 'tutti', pdvFilter: [], pdvOrigineFilter: [], pdvDestinazioneFilter: [],
+    ragioneSocialeFilter: '', addettoFilter: 'tutti', stateFilter: 'tutti', search: '',
+  };
+  const filterNegA = { ...baseFilters, pdvFilter: ['Negozio A'] };
+  const pdvOnlyA = aggregateGettoneByPdv(
+    filterGettoneJourneysByFilters(rows, journeys, filterNegA),
+    100, 5, getCjAllowedPdvKeys(filterNegA, 'origine'),
+  );
+  assert.deepEqual(pdvOnlyA.map((g) => g.key), ['Negozio A'], 'nessuna riga spuria per Negozio B');
+
+  const filterAdd2 = { ...baseFilters, addettoFilter: 'Addetto 2' };
+  const addettiOnly2 = aggregateGettoneByAddetto(
+    filterGettoneJourneysByFilters(rows, journeys, filterAdd2),
+    100, 5, getCjAllowedAddettoKeys(filterAdd2),
+  );
+  assert.deepEqual(addettiOnly2.map((g) => g.key), ['Addetto 2'], 'nessuna riga spuria per Addetto 1');
+  assert.equal(addettiOnly2[0].extraStimato, 40);
+
+  // Export Excel body riflette l'attribuzione per addetto e il quadrante "Senza aperture base"
+  const excelRows = gettoneAnalysisExcelBody(byAddetto);
+  const excelAdd2 = excelRows.find((r) => r[0] === 'Addetto 2');
+  assert.ok(excelAdd2, 'Addetto 2 presente nell export Excel');
+  assert.equal(excelAdd2[1], 2, 'SIM = 2');
+  assert.equal(excelAdd2[5], 40, 'Extra = 40');
+  assert.equal(excelAdd2[11], 'Senza aperture base');
 });

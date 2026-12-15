@@ -145,6 +145,10 @@ test('mobile: header sticky e frecce scroll su Tabella PDV e timeline CJ', async
 
     // ── Customer Journey → dettaglio journey → card-timeline ──
     await page.goto(`${BASE}/customer-journey`, { waitUntil: 'networkidle' });
+    const resetSchedeDate = page.getByTestId('button-schede-reset-date');
+    if (await resetSchedeDate.isVisible().catch(() => false)) {
+      await resetSchedeDate.click();
+    }
     await page.getByTestId(`card-journey-${journeyId}`).click();
     await page.getByTestId('card-timeline').waitFor({ state: 'visible', timeout: 20000 });
     await page.waitForSelector('[data-testid="card-timeline"] tbody tr', { timeout: 20000 });

@@ -42,8 +42,9 @@ import {
   CJ_NON_MOBILE_DRIVERS, matchesCjDriverFilter, nextCjDriverFilterMode, isCjDriverFilterActive,
   CJ_GETTONE_TABLE, CJ_MAX_PISTE,
   buildGettoneJourneys, buildGettoneAuditDetails, filterGettoneByDate, filterGettoneByInsertDate,
-  aggregateGettone, aggregateGettoneByPdv, aggregateGettoneAddettiByPdv, gettoneTotals, sortGettoneGroups,
-  crossSellPercentuali, gettoneDetailByKey, gettoneDetailByPdv,
+  filterGettoneJourneysByFilters, getCjAllowedPdvKeys, getCjAllowedAddettoKeys,
+  aggregateGettoneByPdv, aggregateGettoneByAddetto, aggregateGettoneAddettiByPdv, gettoneTotals, sortGettoneGroups,
+  crossSellPercentuali, gettoneDetailByPdv, gettoneDetailByAddetto,
   cjJourneyReportRows, cjMonthDateRange,
 } from "@shared/customerJourney";
 import { CJ_ITEM_STATES, CJ_ECONOMIC_STATES } from "@shared/schema";
@@ -1099,51 +1100,58 @@ export default function CustomerJourneyPage() {
     attivati: reportTotals.attivati,
   }), [reportTotals]);
 
-  // Analisi gettoni/fatturato (Task #192): dalle stesse righe filtrate
-  // costruiamo una journey per cliente, la filtriamo per coorte (data
-  // attivazione SIM) e aggreghiamo i gettoni maturati + il potenziale non
-  // espresso alla saturazione scelta.
+  // Analisi gettoni/fatturato (Task #192, aggiornato Task #712): costruiamo le
+  // journey COMPLETE da tutte le righe visibili del report prima di applicare i
+  // filtri UI, così filtrare per Negozio/Addetto/Stato/Ricerca seleziona i
+  // clienti corrispondenti senza troncare le piste cross-sell T0–T5 vendute da
+  // altri negozi o addetti.
   // Coorte gettoni: (1) pavimento per data di ATTIVAZIONE SIM = la data
   // Customer Journey impostata in config (mostriamo solo le SIM fatte da quella
   // data in poi); (2) filtro a intervallo dell'utente per data di INSERIMENTO.
   const gettoneJourneys = useMemo(() => {
-    const all = buildGettoneJourneys(reportFiltered, pdvAttribution);
+    const all = buildGettoneJourneys(reportRows, pdvAttribution);
+    const matched = filterGettoneJourneysByFilters(reportRows, all, activeFilters);
     const floored = configQuery.data?.triggerDate
-      ? filterGettoneByDate(all, configQuery.data.triggerDate, null)
-      : all;
+      ? filterGettoneByDate(matched, configQuery.data.triggerDate, null)
+      : matched;
     return filterGettoneByInsertDate(floored, dateFrom || null, dateTo || null);
-  }, [reportFiltered, pdvAttribution, configQuery.data?.triggerDate, dateFrom, dateTo]);
+  }, [reportRows, pdvAttribution, activeFilters, configQuery.data?.triggerDate, dateFrom, dateTo]);
   const gettoneTot = useMemo(
     () => gettoneTotals(gettoneJourneys, saturation, extraProdotti),
     [gettoneJourneys, saturation, extraProdotti],
   );
-  const gettoneAddettoKeyFn = useCallback((j: CjGettoneJourney) => j.addetto || "—", []);
+  const allowedPdvKeys = useMemo(
+    () => getCjAllowedPdvKeys(activeFilters, pdvAttribution),
+    [activeFilters, pdvAttribution],
+  );
+  const allowedAddettoKeys = useMemo(
+    () => getCjAllowedAddettoKeys(activeFilters),
+    [activeFilters],
+  );
   const gettoneGroupsByPdv = useMemo(
-    () => aggregateGettoneByPdv(gettoneJourneys, saturation, extraProdotti),
-    [gettoneJourneys, saturation, extraProdotti],
+    () => aggregateGettoneByPdv(gettoneJourneys, saturation, extraProdotti, allowedPdvKeys),
+    [gettoneJourneys, saturation, extraProdotti, allowedPdvKeys],
   );
   const gettoneAddettiByPdvMap = useMemo(
-    () => aggregateGettoneAddettiByPdv(gettoneJourneys, saturation, extraProdotti),
-    [gettoneJourneys, saturation, extraProdotti],
+    () => aggregateGettoneAddettiByPdv(gettoneJourneys, saturation, extraProdotti, {
+      allowedPdvs: allowedPdvKeys,
+      allowedAddetti: allowedAddettoKeys,
+    }),
+    [gettoneJourneys, saturation, extraProdotti, allowedPdvKeys, allowedAddettoKeys],
   );
   const gettoneGroupsByAddetto = useMemo(
-    () => aggregateGettone(
-      gettoneJourneys,
-      (j) => ({ key: gettoneAddettoKeyFn(j), label: j.addetto || "Senza addetto" }),
-      saturation,
-      extraProdotti,
-    ),
-    [gettoneJourneys, gettoneAddettoKeyFn, saturation, extraProdotti],
+    () => aggregateGettoneByAddetto(gettoneJourneys, saturation, extraProdotti, allowedAddettoKeys),
+    [gettoneJourneys, saturation, extraProdotti, allowedAddettoKeys],
   );
   const gettoneGroups = gettoneDim === "negozio" ? gettoneGroupsByPdv : gettoneGroupsByAddetto;
-  // Dettaglio negozio item-level; addetto resta raggruppato per journey.
+  // Dettaglio item-level coerente sia per negozio sia per addetto.
   const gettoneDetailByPdvMap = useMemo(
     () => gettoneDetailByPdv(gettoneJourneys),
     [gettoneJourneys],
   );
   const gettoneDetailByAddettoMap = useMemo(
-    () => gettoneDetailByKey(gettoneJourneys, gettoneAddettoKeyFn),
-    [gettoneJourneys, gettoneAddettoKeyFn],
+    () => gettoneDetailByAddetto(gettoneJourneys),
+    [gettoneJourneys],
   );
   const gettoneDetail = gettoneDim === "negozio" ? gettoneDetailByPdvMap : gettoneDetailByAddettoMap;
 
@@ -1833,7 +1841,7 @@ export default function CustomerJourneyPage() {
                 </div>
                 {reportTab === "analisi" ? (
                   <AnalisiView
-                    diagnosticRows={reportFiltered}
+                    diagnosticRows={reportRows}
                     diagnosticSelected={gettoneJourneys}
                     diagnosticFilters={activeFilters}
                     isLoading={reportQuery.isLoading}
@@ -2603,10 +2611,15 @@ function AnalisiViewImpl({
             </div>
           ) : (
             <>
-            {dim === "negozio" && (
+            {dim === "negozio" ? (
               <p className="px-4 pt-3 text-xs text-muted-foreground">
                 SIM e clienti seguono il PDV di {pdvAttribution}; la stessa journey può comparire in più negozi.
                 Il gettone base resta sul negozio della SIM iniziale, mentre gli extra seguono il negozio della coppia venduta.
+              </p>
+            ) : (
+              <p className="px-4 pt-3 text-xs text-muted-foreground">
+                SIM aggiuntive e coppie extra (+20 €) seguono l&apos;addetto che le ha vendute; la stessa journey può comparire sotto più addetti.
+                Il gettone base e la saturazione restano sull&apos;addetto della SIM iniziale.
               </p>
             )}
             <Table>
