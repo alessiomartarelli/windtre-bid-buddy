@@ -1,7 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import * as XLSX from "xlsx";
-import { buildGettoneJourneys, filterGettoneByInsertDate, CJ_NO_DESTINATION_FILTER_VALUE } from "../shared/customerJourney.ts";
+import {
+  buildGettoneJourneys, filterGettoneByInsertDate, filterGettoneJourneysByFilters,
+  CJ_NO_DESTINATION_FILTER_VALUE,
+} from "../shared/customerJourney.ts";
 import { reconcileCjMobile, CJ_SIM_REASONS, matchesDiagnosticFilters } from "../shared/customerJourneyDiagnostics.ts";
 import { CJ_DIAGNOSTICS_PAYMENT_WARNING } from "../shared/customerJourneyDiagnosticsExport.ts";
 import { buildCjDiagnosticsWorkbook } from "../client/src/lib/customerJourneyDiagnosticsExport.ts";
@@ -183,4 +186,39 @@ test("open date range exports explicit instructions and text stays text, never a
   assert.equal(wb.Sheets["Articoli BiSuite"].E2.t, "s");
   assert.equal(wb.Sheets["Articoli BiSuite"].E2.f, undefined);
   assert.equal(sheets["Articoli BiSuite"][0].Cliente, '=HYPERLINK("bad")');
+});
+
+test("Gettoni per cliente XLSX sheet preserves T0-T5 cross-sell gettoni under PDV and addetto filters", () => {
+  const rows = [
+    row(1, { pdv: "Negozio A", pdvOrigine: "Negozio A", addetto: "Addetto 1", cjTriggerMobile: true }),
+    row(2, { driver: "telefono", pdv: "Negozio A", pdvOrigine: "Negozio A", addetto: "Addetto 1" }),
+    row(3, { driver: "fisso", pdv: "Negozio B", pdvOrigine: "Negozio B", addetto: "Addetto 2", economicState: "pagato", eventDate: "2026-09-10" }),
+    row(4, { driver: "energia", pdv: "Negozio B", pdvOrigine: "Negozio B", addetto: "Addetto 2", economicState: "riaccreditato", eventDate: "2026-12-15" }),
+    row(5, { driver: "assicurazioni", pdv: "Negozio B", pdvOrigine: "Negozio B", addetto: "Addetto 2", economicState: "pagato", eventDate: "2027-01-10" }),
+  ];
+  const sources = [source(1, { pdv: "Negozio A", addetto: "Addetto 1" })];
+  for (const f of [
+    { ...filters, pdvFilter: ["Negozio A"] },
+    { ...filters, addettoFilter: "Addetto 1" },
+  ]) {
+    const selected = filterGettoneByInsertDate(filterGettoneJourneysByFilters(rows, buildGettoneJourneys(rows), f), from, to);
+    const { sheets, summary, wb } = exported(sources, rows, f, from, to, selected);
+    assert.equal(summary["Clienti distinti"], 1);
+    assert.equal(summary["Gettone base + extra con esito positivo esplicito (EUR)"], 30);
+    assert.equal(summary["Gettone includendo smartphone presunti (EUR)"], 40);
+    assert.equal(summary["Incremento dovuto al presunto (EUR)"], 10);
+    assert.equal(summary.PDV, f.pdvFilter.join(" · ") || "Tutti");
+    assert.equal(summary.Addetto, f.addettoFilter);
+    assert.equal(sheets["Gettoni per cliente"].length, 1);
+    const j = sheets["Gettoni per cliente"][0];
+    assert.equal(j["ID CJ"], "j");
+    assert.equal(j["Gettone esiti positivi (EUR)"], 30);
+    assert.equal(j["Gettone inclusi smartphone presunti (EUR)"], 40);
+    assert.equal(j["Incremento presunto (EUR)"], 10);
+    assert.equal(j["Base esiti espliciti (EUR)"], 30);
+    assert.equal(j["Base stimata (EUR)"], 40);
+    assert.equal(wb.Sheets["Gettoni per cliente"].C2.t, "n");
+    assert.equal(wb.Sheets["Gettoni per cliente"].D2.t, "n");
+    assert.equal(wb.Sheets["Gettoni per cliente"].E2.t, "n");
+  }
 });
