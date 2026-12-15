@@ -315,3 +315,133 @@ test("historical dataset: bounded period reads, exact summaries and stable pages
     await storagePool.end();
   }
 });
+
+test("report-mobile-sources preserves full customer T0-T5 cross-sell gettoni under PDV and addetto filters", async () => {
+  const pool = await newPool();
+  const a = await signup({ prefix: "cj_sim_multistore" });
+  try {
+    await pool.query(`INSERT INTO organization_config (organization_id, config)
+      VALUES ($1, '{"customerJourneyTriggerDate":"2026-01-01"}')`, [a.orgId]);
+
+    // Multi-store / multi-addetto customer:
+    // - T0 (2026-07-05): SIM + initial smartphone (presumed paid) in Negozio A / Addetto 1
+    // - T2 (2026-09-10): Fisso (explicit pagato) in Negozio B / Addetto 2
+    // - T5 (2026-12-15): Energia (explicit riaccreditato) in Negozio B / Addetto 2
+    // - T6 (2027-01-10): Assicurazioni (pagato, outside T0-T5 window) in Negozio B / Addetto 2
+    const { rows: [saleMulti] } = await pool.query(`INSERT INTO bisuite_sales
+      (organization_id, bisuite_id, data_vendita, nome_cliente, nome_addetto, stato, raw_data)
+      VALUES ($1, 101, '2026-07-05', 'Cliente Multi', 'Addetto 1', 'INSERITA', $2::jsonb)
+      RETURNING id`, [a.orgId, JSON.stringify({
+      attivita: { nominativo: "Negozio A" },
+      addetto: { nominativo: "Addetto 1" },
+      cliente: { codiceFiscale: "CF_MULTI", nome: "Cliente Multi" },
+      articoli: [
+        { id: 1, categoria: { nome: "UNTIED" }, tipologia: { nome: "VOCE" }, descrizione: "SIM voce" },
+        { id: 2, categoria: { nome: "TELEFONIA" }, tipologia: { nome: "SMARTPHONE" }, descrizione: "Smartphone T0" },
+      ],
+    })]);
+    const { rows: [journeyMulti] } = await pool.query(`INSERT INTO customer_journeys
+      (organization_id, customer_key, customer_type, nome, opened_at)
+      VALUES ($1, 'CF_MULTI', 'privato', 'Cliente Multi', '2026-07-05')
+      RETURNING id`, [a.orgId]);
+    await pool.query(`INSERT INTO customer_journey_items
+      (organization_id, journey_id, driver, bisuite_sale_id, bisuite_article_id, categoria, tipologia, descrizione,
+       pdv_origine, addetto, iccid, cj_trigger_mobile, state, economic_state, drms_outcome_state, data_inserimento, data_attivazione)
+      VALUES
+        ($1, $2, 'mobile', $3, 1, 'UNTIED', 'VOCE', 'SIM voce',
+         'Negozio A', 'Addetto 1', '8939000000000000001', true, 'inserito', NULL, NULL, '2026-07-05', '2026-07-05'),
+        ($1, $2, 'telefono', $3, 2, 'TELEFONIA', 'SMARTPHONE', 'Smartphone T0',
+         'Negozio A', 'Addetto 1', '8939000000000000001', false, 'inserito', NULL, NULL, '2026-07-05', '2026-07-05'),
+        ($1, $2, 'fisso', NULL, NULL, 'FISSO', 'FTTH', 'Fibra casa',
+         'Negozio B', 'Addetto 2', NULL, false, 'inserito', 'pagato', 'pagato', '2026-09-10', '2026-09-10'),
+        ($1, $2, 'energia', NULL, NULL, 'ENERGIA', 'LUCE', 'Luce casa',
+         'Negozio B', 'Addetto 2', NULL, false, 'inserito', 'riaccreditato', 'riaccreditato', '2026-12-15', '2026-12-15'),
+        ($1, $2, 'assicurazioni', NULL, NULL, 'ASSICURAZIONI', 'PROTECTION', 'Polizza T6 fuori finestra',
+         'Negozio B', 'Addetto 2', NULL, false, 'inserito', 'pagato', 'pagato', '2027-01-10', '2027-01-10')`,
+      [a.orgId, journeyMulti.id, saleMulti.id]);
+
+    // Unrelated customer solely in Negozio B / Addetto 2 (must be excluded when filtering for Negozio A or Addetto 1).
+    const { rows: [saleOther] } = await pool.query(`INSERT INTO bisuite_sales
+      (organization_id, bisuite_id, data_vendita, nome_cliente, nome_addetto, stato, raw_data)
+      VALUES ($1, 102, '2026-07-10', 'Cliente Altro', 'Addetto 2', 'INSERITA', $2::jsonb)
+      RETURNING id`, [a.orgId, JSON.stringify({
+      attivita: { nominativo: "Negozio B" },
+      addetto: { nominativo: "Addetto 2" },
+      cliente: { codiceFiscale: "CF_OTHER", nome: "Cliente Altro" },
+      articoli: [
+        { id: 1, categoria: { nome: "UNTIED" }, tipologia: { nome: "VOCE" }, descrizione: "SIM voce" },
+      ],
+    })]);
+    const { rows: [journeyOther] } = await pool.query(`INSERT INTO customer_journeys
+      (organization_id, customer_key, customer_type, nome, opened_at)
+      VALUES ($1, 'CF_OTHER', 'privato', 'Cliente Altro', '2026-07-10')
+      RETURNING id`, [a.orgId]);
+    await pool.query(`INSERT INTO customer_journey_items
+      (organization_id, journey_id, driver, bisuite_sale_id, bisuite_article_id, categoria, tipologia, descrizione,
+       pdv_origine, addetto, iccid, cj_trigger_mobile, state, economic_state, drms_outcome_state, data_inserimento, data_attivazione)
+      VALUES
+        ($1, $2, 'mobile', $3, 1, 'UNTIED', 'VOCE', 'SIM voce',
+         'Negozio B', 'Addetto 2', '8939000000000000002', true, 'inserito', NULL, NULL, '2026-07-10', '2026-07-10'),
+        ($1, $2, 'fisso', NULL, NULL, 'FISSO', 'FTTH', 'Fibra casa',
+         'Negozio B', 'Addetto 2', NULL, false, 'inserito', 'pagato', 'pagato', '2026-08-01', '2026-08-01')`,
+      [a.orgId, journeyOther.id, saleOther.id]);
+
+    const read = (filterOverrides = {}) => jsonReq(`${BASE}/api/customer-journeys/report-mobile-sources?${new URLSearchParams({
+      from: "2026-07-01",
+      to: "2026-07-31",
+      filters: JSON.stringify({
+        typeFilter: "tutti",
+        pdvFilter: [],
+        addettoFilter: "tutti",
+        stateFilter: "tutti",
+        search: "",
+        ...filterOverrides,
+      }),
+    })}`, { headers: { Cookie: a.cookieHeader } });
+
+    // Baseline unfiltered: both customers included (Multi: 30 explicit / 40 with presumed; Altro: 20 / 20).
+    const unfiltered = await read();
+    assert.equal(unfiltered.status, 200);
+    assert.equal(unfiltered.body.diagnostics.clients, 2);
+    assert.equal(unfiltered.body.diagnostics.confirmedTotal, 50);
+    assert.equal(unfiltered.body.diagnostics.includingPresumedTotal, 60);
+    assert.equal(unfiltered.body.diagnostics.confirmed.length, 2);
+
+    // Filtered by Negozio A, by pdvOrigine Negozio A, and by Addetto 1:
+    // CF_OTHER is excluded, while CF_MULTI retains its full T0-T5 cross-sell gettoni from Negozio B / Addetto 2
+    // (2 explicit piste = 30 EUR; +1 presumed initial smartphone = 3 piste = 40 EUR; T6 assicurazioni excluded).
+    for (const [label, override] of [
+      ["pdvFilter=Negozio A", { pdvFilter: ["Negozio A"] }],
+      ["pdvOrigineFilter=Negozio A", { pdvOrigineFilter: ["Negozio A"] }],
+      ["addettoFilter=Addetto 1", { addettoFilter: "Addetto 1" }],
+    ]) {
+      const res = await read(override);
+      assert.equal(res.status, 200, label);
+      assert.equal(res.body.sourceTotal, 1, `${label}: only Negozio A / Addetto 1 SIM source`);
+      assert.equal(res.body.counts.admitted, 1, `${label}: SIM admitted`);
+      const d = res.body.diagnostics;
+      assert.equal(d.clients, 1, `${label}: only Cliente Multi selected`);
+      assert.equal(d.period, 1, label);
+      assert.equal(d.discrepancy, 0, label);
+      assert.equal(d.confirmedTotal, 30, `${label}: explicit T0-T5 cross-sell (fisso + energia) preserved`);
+      assert.equal(d.includingPresumedTotal, 40, `${label}: explicit + presumed T0 smartphone preserved, T6 excluded`);
+      assert.equal(d.confirmed.length, 1, label);
+      assert.deepEqual(d.confirmed[0], {
+        journeyId: journeyMulti.id,
+        cliente: "Cliente Multi",
+        real: 30,
+        includingPresumed: 40,
+        base: 40,
+        extra: 0,
+        extraCoppie: 0,
+        baseExplicit: 30,
+        extraExplicit: 0,
+        presumed: 10,
+        manualConfirmed: 0,
+      }, label);
+    }
+  } finally {
+    await cleanupOrg(pool, a);
+    await pool.end();
+  }
+});

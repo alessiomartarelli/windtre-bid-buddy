@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { buildGettoneJourneys, filterGettoneByInsertDate } from "../shared/customerJourney.ts";
+import { buildGettoneJourneys, filterGettoneByInsertDate, filterGettoneJourneysByFilters } from "../shared/customerJourney.ts";
 import { reconcileCjMobile, paginateCjMobileSources, CJ_SIM_REASONS } from "../shared/customerJourneyDiagnostics.ts";
 
 const filters = { typeFilter: "tutti", pdvFilter: [], addettoFilter: "tutti", stateFilter: "tutti", search: "" };
@@ -137,5 +137,29 @@ test("streamed pages match the complete partition with late, undated and filtere
     }
     assert.deepEqual(details, all.details);
     assert.deepEqual((await paginateCjMobileSources(batches(), rows, selected, f, from, to, 100, 50, true)).details, []);
+  }
+});
+
+test("full-customer selection preserves T0-T5 cross-sell gettoni across PDV and addetto filters", () => {
+  const rows = [
+    row(1, { pdv: "Negozio A", pdvOrigine: "Negozio A", addetto: "Addetto 1", cjTriggerMobile: true }),
+    row(2, { driver: "telefono", pdv: "Negozio A", pdvOrigine: "Negozio A", addetto: "Addetto 1" }),
+    row(3, { driver: "fisso", pdv: "Negozio B", pdvOrigine: "Negozio B", addetto: "Addetto 2", economicState: "pagato", eventDate: "2026-09-10" }),
+    row(4, { driver: "energia", pdv: "Negozio B", pdvOrigine: "Negozio B", addetto: "Addetto 2", economicState: "riaccreditato", eventDate: "2026-12-15" }),
+    row(5, { driver: "assicurazioni", pdv: "Negozio B", pdvOrigine: "Negozio B", addetto: "Addetto 2", economicState: "pagato", eventDate: "2027-01-10" }),
+  ];
+  const sources = [source(1, { pdv: "Negozio A", addetto: "Addetto 1" })];
+  for (const f of [
+    { ...filters, pdvFilter: ["Negozio A"] },
+    { ...filters, addettoFilter: "Addetto 1" },
+  ]) {
+    const selected = filterGettoneByInsertDate(filterGettoneJourneysByFilters(rows, buildGettoneJourneys(rows), f), from, to);
+    const d = reconcileCjMobile(sources, rows, selected, f, from, to);
+    assert.equal(d.clients, 1);
+    assert.equal(d.confirmedTotal, 30);
+    assert.equal(d.includingPresumedTotal, 40);
+    assert.equal(d.confirmed.length, 1);
+    assert.equal(d.confirmed[0].real, 30);
+    assert.equal(d.confirmed[0].includingPresumed, 40);
   }
 });
