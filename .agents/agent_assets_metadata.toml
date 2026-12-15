@@ -200,3 +200,17 @@ mtime_ms = 1797345558434
 storage_uri = "gcs://replit-rams-assets-worf/rams/assets/repl:6f306082-0aa4-49d0-a793-ddca694e781e/dee24b84-8f77-457c-b9f6-67adcb0d401c/7162bea2-f0ad-43ae-8ba2-cdeb2f72cea0"
 storage_version_token = "1797345578040053"
 content_type = "text/html"
+
+[[outputs]]
+id = "uWG-jJ4P6TzSV61p7M2BX"
+uri = "file://generated-artifacts/guida-reportistica-customer-journey.pdf"
+type = "pdf"
+title = "Guida Rapida — Reportistica Customer Journey e Saturazione (PDF)"
+description = "PDF pronto da scaricare e condividere con le 6 schermate reali dell'app (date in formato italiano), scaglioni gettone, formula saturazione, 4 quadranti e routine operativa."
+logical_id = "85667a26-70f2-4bbe-84cc-93a2f997364d"
+content_hash = "sha256:fa54abb8eb8ca5822a46113eb276da9243b466f23e8d0688a9ced83523253ac5"
+size = 835768
+mtime_ms = 1797345627802
+storage_uri = "gcs://replit-rams-assets-worf/rams/assets/repl:6f306082-0aa4-49d0-a793-ddca694e781e/85667a26-70f2-4bbe-84cc-93a2f997364d/5e12df9d-11d6-4181-9aad-7de90c37ab46"
+storage_version_token = "1797345635532317"
+content_type = "application/pdf"
