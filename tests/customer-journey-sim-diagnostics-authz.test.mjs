@@ -887,3 +887,199 @@ test("report-mobile-sources enforces SQL operator addettiFilter on extra T1-T5 s
     await pool.end();
   }
 });
+
+test("report-mobile-sources keeps presumed extra T1-T5 smartphone pair (+20 EUR) out of confirmedTotal under PDV and addetto filters", async () => {
+  const pool = await newPool();
+  const a = await signup({ prefix: "cj_sim_extra_presumed" });
+  try {
+    await pool.query(`INSERT INTO organization_config (organization_id, config)
+      VALUES ($1, '{"customerJourneyTriggerDate":"2026-01-01"}')`, [a.orgId]);
+
+    // Customer opened at T0 in Negozio A / Addetto 1 with an extra SIM + smartphone pair at T1
+    // in Negozio B / Addetto 2 where the extra SIM is explicitly paid ('pagato') but the extra
+    // smartphone has empty economic_state (NULL -> liquidato presunto +20 EUR), plus explicit
+    // base cross-sell (fisso + energia = 30 EUR) and an out-of-window T6 presumed pair.
+    const { rows: [saleT0] } = await pool.query(`INSERT INTO bisuite_sales
+      (organization_id, bisuite_id, data_vendita, nome_cliente, nome_addetto, stato, raw_data)
+      VALUES ($1, 301, '2026-07-05', 'Cliente Extra Presunto', 'Addetto 1', 'INSERITA', $2::jsonb)
+      RETURNING id`, [a.orgId, JSON.stringify({
+      attivita: { nominativo: "Negozio A" },
+      addetto: { nominativo: "Addetto 1" },
+      cliente: { codiceFiscale: "CF_EXTRA_PRES", nome: "Cliente Extra Presunto" },
+      articoli: [
+        { id: 1, categoria: { nome: "UNTIED" }, tipologia: { nome: "VOCE" }, descrizione: "SIM voce T0" },
+      ],
+    })]);
+    const { rows: [saleExtra] } = await pool.query(`INSERT INTO bisuite_sales
+      (organization_id, bisuite_id, data_vendita, nome_cliente, nome_addetto, stato, raw_data)
+      VALUES ($1, 302, '2026-08-15', 'Cliente Extra Presunto', 'Addetto 2', 'INSERITA', $2::jsonb)
+      RETURNING id`, [a.orgId, JSON.stringify({
+      attivita: { nominativo: "Negozio B" },
+      addetto: { nominativo: "Addetto 2" },
+      cliente: { codiceFiscale: "CF_EXTRA_PRES", nome: "Cliente Extra Presunto" },
+      articoli: [
+        { id: 1, categoria: { nome: "UNTIED" }, tipologia: { nome: "VOCE" }, descrizione: "SIM voce T1" },
+        { id: 2, categoria: { nome: "TELEFONIA" }, tipologia: { nome: "SMARTPHONE" }, descrizione: "Smartphone extra T1 presunto" },
+      ],
+    })]);
+    const { rows: [saleT6] } = await pool.query(`INSERT INTO bisuite_sales
+      (organization_id, bisuite_id, data_vendita, nome_cliente, nome_addetto, stato, raw_data)
+      VALUES ($1, 303, '2027-01-12', 'Cliente Extra Presunto', 'Addetto 2', 'INSERITA', $2::jsonb)
+      RETURNING id`, [a.orgId, JSON.stringify({
+      attivita: { nominativo: "Negozio B" },
+      addetto: { nominativo: "Addetto 2" },
+      cliente: { codiceFiscale: "CF_EXTRA_PRES", nome: "Cliente Extra Presunto" },
+      articoli: [
+        { id: 1, categoria: { nome: "UNTIED" }, tipologia: { nome: "VOCE" }, descrizione: "SIM voce T6" },
+        { id: 2, categoria: { nome: "TELEFONIA" }, tipologia: { nome: "SMARTPHONE" }, descrizione: "Smartphone T6 fuori finestra" },
+      ],
+    })]);
+    const { rows: [journeyPresumed] } = await pool.query(`INSERT INTO customer_journeys
+      (organization_id, customer_key, customer_type, nome, opened_at)
+      VALUES ($1, 'CF_EXTRA_PRES', 'privato', 'Cliente Extra Presunto', '2026-07-05')
+      RETURNING id`, [a.orgId]);
+    await pool.query(`INSERT INTO customer_journey_items
+      (organization_id, journey_id, driver, bisuite_sale_id, bisuite_article_id, categoria, tipologia, descrizione,
+       pdv_origine, addetto, iccid, cj_trigger_mobile, state, economic_state, drms_outcome_state, data_inserimento, data_attivazione)
+      VALUES
+        ($1, $2, 'mobile', $3, 1, 'UNTIED', 'VOCE', 'SIM voce T0',
+         'Negozio A', 'Addetto 1', '8939000000000000301', true, 'inserito', NULL, NULL, '2026-07-05', '2026-07-05'),
+        ($1, $2, 'mobile', $4, 1, 'UNTIED', 'VOCE', 'SIM voce T1',
+         'Negozio B', 'Addetto 2', '8939000000000000302', false, 'inserito', 'pagato', 'pagato', '2026-08-15', '2026-08-15'),
+        ($1, $2, 'telefono', $4, 2, 'TELEFONIA', 'SMARTPHONE', 'Smartphone extra T1 presunto',
+         'Negozio B', 'Addetto 2', '8939000000000000302', false, 'inserito', NULL, NULL, '2026-08-15', '2026-08-15'),
+        ($1, $2, 'fisso', NULL, NULL, 'FISSO', 'FTTH', 'Fibra casa',
+         'Negozio B', 'Addetto 2', NULL, false, 'inserito', 'pagato', 'pagato', '2026-09-10', '2026-09-10'),
+        ($1, $2, 'energia', NULL, NULL, 'ENERGIA', 'LUCE', 'Luce casa',
+         'Negozio B', 'Addetto 2', NULL, false, 'inserito', 'riaccreditato', 'riaccreditato', '2026-12-15', '2026-12-15'),
+        ($1, $2, 'mobile', $5, 1, 'UNTIED', 'VOCE', 'SIM voce T6',
+         'Negozio B', 'Addetto 2', '8939000000000000303', false, 'inserito', 'pagato', 'pagato', '2027-01-12', '2027-01-12'),
+        ($1, $2, 'telefono', $5, 2, 'TELEFONIA', 'SMARTPHONE', 'Smartphone T6 fuori finestra',
+         'Negozio B', 'Addetto 2', '8939000000000000303', false, 'inserito', NULL, NULL, '2027-01-12', '2027-01-12')`,
+      [a.orgId, journeyPresumed.id, saleT0.id, saleExtra.id, saleT6.id]);
+
+    // Unrelated customer solely in Negozio B / Addetto 2.
+    const { rows: [saleOnlyB] } = await pool.query(`INSERT INTO bisuite_sales
+      (organization_id, bisuite_id, data_vendita, nome_cliente, nome_addetto, stato, raw_data)
+      VALUES ($1, 304, '2026-07-10', 'Cliente Solo B', 'Addetto 2', 'INSERITA', $2::jsonb)
+      RETURNING id`, [a.orgId, JSON.stringify({
+      attivita: { nominativo: "Negozio B" },
+      addetto: { nominativo: "Addetto 2" },
+      cliente: { codiceFiscale: "CF_ONLY_B_PRES", nome: "Cliente Solo B" },
+      articoli: [
+        { id: 1, categoria: { nome: "UNTIED" }, tipologia: { nome: "VOCE" }, descrizione: "SIM voce" },
+      ],
+    })]);
+    const { rows: [journeyOnlyB] } = await pool.query(`INSERT INTO customer_journeys
+      (organization_id, customer_key, customer_type, nome, opened_at)
+      VALUES ($1, 'CF_ONLY_B_PRES', 'privato', 'Cliente Solo B', '2026-07-10')
+      RETURNING id`, [a.orgId]);
+    await pool.query(`INSERT INTO customer_journey_items
+      (organization_id, journey_id, driver, bisuite_sale_id, bisuite_article_id, categoria, tipologia, descrizione,
+       pdv_origine, addetto, iccid, cj_trigger_mobile, state, economic_state, drms_outcome_state, data_inserimento, data_attivazione)
+      VALUES
+        ($1, $2, 'mobile', $3, 1, 'UNTIED', 'VOCE', 'SIM voce',
+         'Negozio B', 'Addetto 2', '8939000000000000401', true, 'inserito', NULL, NULL, '2026-07-10', '2026-07-10'),
+        ($1, $2, 'fisso', NULL, NULL, 'FISSO', 'FTTH', 'Fibra casa',
+         'Negozio B', 'Addetto 2', NULL, false, 'inserito', 'pagato', 'pagato', '2026-08-01', '2026-08-01')`,
+      [a.orgId, journeyOnlyB.id, saleOnlyB.id]);
+
+    const read = (filterOverrides = {}) => jsonReq(`${BASE}/api/customer-journeys/report-mobile-sources?${new URLSearchParams({
+      from: "2026-07-01",
+      to: "2026-07-31",
+      filters: JSON.stringify({
+        typeFilter: "tutti",
+        pdvFilter: [],
+        addettoFilter: "tutti",
+        stateFilter: "tutti",
+        search: "",
+        ...filterOverrides,
+      }),
+    })}`, { headers: { Cookie: a.cookieHeader } });
+
+    const expectedPresumedRow = {
+      journeyId: journeyPresumed.id,
+      cliente: "Cliente Extra Presunto",
+      real: 30,
+      includingPresumed: 50,
+      base: 30,
+      extra: 20,
+      extraCoppie: 1,
+      baseExplicit: 30,
+      extraExplicit: 0,
+      presumed: 20,
+      manualConfirmed: 0,
+    };
+    const expectedOnlyBRow = {
+      journeyId: journeyOnlyB.id,
+      cliente: "Cliente Solo B",
+      real: 20,
+      includingPresumed: 20,
+      base: 20,
+      extra: 0,
+      extraCoppie: 0,
+      baseExplicit: 20,
+      extraExplicit: 0,
+      presumed: 0,
+      manualConfirmed: 0,
+    };
+
+    // Baseline unfiltered: presumed +20 EUR extra pair excluded from confirmedTotal (50), included in includingPresumedTotal (70).
+    const unfiltered = await read();
+    assert.equal(unfiltered.status, 200);
+    assert.equal(unfiltered.body.diagnostics.clients, 2);
+    assert.equal(unfiltered.body.diagnostics.confirmedTotal, 50);
+    assert.equal(unfiltered.body.diagnostics.includingPresumedTotal, 70);
+    assert.deepEqual(
+      unfiltered.body.diagnostics.confirmed.find(c => c.journeyId === journeyPresumed.id),
+      expectedPresumedRow,
+    );
+
+    // Filtered by Negozio A / Addetto 1: CF_ONLY_B_PRES excluded; CF_EXTRA_PRES keeps extraCoppie=1,
+    // extraExplicit=0, presumed=20, confirmedTotal=30 (no inflation) and includingPresumedTotal=50.
+    for (const [label, override] of [
+      ["pdvFilter=Negozio A", { pdvFilter: ["Negozio A"] }],
+      ["pdvOrigineFilter=Negozio A", { pdvOrigineFilter: ["Negozio A"] }],
+      ["addettoFilter=Addetto 1", { addettoFilter: "Addetto 1" }],
+    ]) {
+      const res = await read(override);
+      assert.equal(res.status, 200, label);
+      assert.equal(res.body.sourceTotal, 1, `${label}: only Negozio A / Addetto 1 July SIM source`);
+      assert.equal(res.body.counts.admitted, 1, `${label}: SIM admitted`);
+      const d = res.body.diagnostics;
+      assert.equal(d.clients, 1, `${label}: only Cliente Extra Presunto selected`);
+      assert.equal(d.period, 1, label);
+      assert.equal(d.discrepancy, 0, label);
+      assert.equal(d.confirmedTotal, 30, `${label}: confirmedTotal excludes presumed +20 EUR extra pair`);
+      assert.equal(d.includingPresumedTotal, 50, `${label}: includingPresumedTotal includes presumed +20 EUR extra pair`);
+      assert.equal(d.confirmed.length, 1, label);
+      assert.deepEqual(d.confirmed[0], expectedPresumedRow, label);
+    }
+
+    // Filtered by Negozio B / Addetto 2: CF_EXTRA_PRES selected via its T1 pair alongside CF_ONLY_B_PRES,
+    // preserving separation between confirmedTotal (50) and includingPresumedTotal (70).
+    for (const [label, override] of [
+      ["pdvFilter=Negozio B", { pdvFilter: ["Negozio B"] }],
+      ["pdvOrigineFilter=Negozio B", { pdvOrigineFilter: ["Negozio B"] }],
+      ["addettoFilter=Addetto 2", { addettoFilter: "Addetto 2" }],
+    ]) {
+      const res = await read(override);
+      assert.equal(res.status, 200, label);
+      assert.equal(res.body.sourceTotal, 1, `${label}: only Cliente Solo B July SIM source in period`);
+      assert.equal(res.body.counts.admitted, 1, `${label}: July SIM admitted`);
+      const d = res.body.diagnostics;
+      assert.equal(d.clients, 2, `${label}: both Cliente Extra Presunto (via T1 pair) and Cliente Solo B selected`);
+      assert.equal(d.period, 1, label);
+      assert.equal(d.later, 1, `${label}: Cliente Extra Presunto August T1 SIM counted as later`);
+      assert.equal(d.discrepancy, 0, label);
+      assert.equal(d.confirmedTotal, 50, `${label}: 30 Cliente Extra Presunto + 20 Cliente Solo B (no presumed inflation)`);
+      assert.equal(d.includingPresumedTotal, 70, `${label}: 50 Cliente Extra Presunto + 20 Cliente Solo B`);
+      assert.equal(d.confirmed.length, 2, label);
+      assert.deepEqual(d.confirmed.find(c => c.journeyId === journeyPresumed.id), expectedPresumedRow, label);
+      assert.deepEqual(d.confirmed.find(c => c.journeyId === journeyOnlyB.id), expectedOnlyBRow, label);
+    }
+  } finally {
+    await cleanupOrg(pool, a);
+    await pool.end();
+  }
+});
