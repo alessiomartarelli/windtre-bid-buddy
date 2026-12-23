@@ -9,16 +9,10 @@ import { apiUrl } from "@/lib/basePath";
 import { AppNavbar } from "@/components/AppNavbar";
 import { PageLoadingSkeleton, DataTableSkeleton } from "@/components/skeletons";
 import {
-  computeIncassoTotals,
-  computeIncassoCounts,
   emptyIncassoTotals,
   INCASSO_ITEMS_CONFIG,
   toNum,
-  classifyIvaArticolo,
-  isArticoloFiscale,
   type IncassoTotals,
-  type RawSaleData,
-  type ArticoloRaw,
   type IvaCategoria,
 } from "@/lib/incassoUtils";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -40,7 +34,7 @@ import { MultiSelectFilter } from "@/components/ui/multi-select-filter";
 import {
   BookOpen, Receipt, Loader2, Download, Search, AlertTriangle, HelpCircle, FileText,
   Calendar, CalendarDays, Store, Building2, RefreshCw, Wallet,
-  LineChart,
+  LineChart, Database,
 } from "lucide-react";
 import { BASE_PATH } from "@/lib/basePath";
 import * as XLSX from "xlsx";
@@ -61,21 +55,6 @@ type TabKey = "contabile" | "iva" | "controllo" | "analisi";
 const TAB_KEYS: TabKey[] = ["contabile", "iva", "controllo", "analisi"];
 function isTabKey(v: string): v is TabKey {
   return (TAB_KEYS as string[]).includes(v);
-}
-
-interface BisuiteSale {
-  id: string;
-  organizationId: string;
-  bisuiteId: number;
-  dataVendita: string | null;
-  codicePos: string | null;
-  nomeNegozio: string | null;
-  ragioneSociale: string | null;
-  nomeAddetto: string | null;
-  nomeCliente: string | null;
-  totale: string | null;
-  stato: string | null;
-  rawData: RawSaleData | null;
 }
 
 function pad2(n: number) { return String(n).padStart(2, "0"); }
@@ -139,29 +118,6 @@ function italianYMD(dateStr: string | null | undefined): { year: number; month: 
   return { year, month, day };
 }
 
-/** "YYYY-MM-DD" della data nel fuso italiano (per group-by giornaliero). */
-function italianDayKey(dateStr: string | null | undefined): string {
-  const ymd = italianYMD(dateStr);
-  if (!ymd) return "";
-  const pad = (n: number) => String(n).padStart(2, "0");
-  return `${ymd.year}-${pad(ymd.month)}-${pad(ymd.day)}`;
-}
-
-interface ContabileRow {
-  saleId: string;
-  bisuiteId: number;
-  data: string | null;
-  dataMs: number;
-  codicePos: string;
-  nomeNegozio: string;
-  ragioneSociale: string;
-  nomeAddetto: string;
-  nomeCliente: string;
-  matricolaFiscale: string;
-  totale: number;
-  incasso: IncassoTotals;
-}
-
 interface IvaRow {
   saleId: string;
   bisuiteId: number;
@@ -211,72 +167,105 @@ const FISCAL_CATEGORY_SHORT: Record<IvaCategoria, string> = {
   fuori_scontrino: "F.SC",
 };
 
-function buildContabileRows(sales: BisuiteSale[]): ContabileRow[] {
-  return sales.map((s) => {
-    const matricolaFiscale =
-      s.rawData?.matricolaFiscale ??
-      s.rawData?.matricola_fiscale ??
-      s.rawData?.matricola ??
-      s.rawData?.negozio?.matricolaFiscale ??
-      s.rawData?.negozio?.matricola ??
-      "";
-    const dataMs = s.dataVendita ? new Date(s.dataVendita).getTime() : 0;
-    return {
-      saleId: s.id,
-      bisuiteId: s.bisuiteId,
-      data: s.dataVendita,
-      dataMs: isNaN(dataMs) ? 0 : dataMs,
-      codicePos: s.codicePos || "",
-      nomeNegozio: s.nomeNegozio || "",
-      ragioneSociale: s.ragioneSociale || "",
-      nomeAddetto: s.nomeAddetto || "",
-      nomeCliente: s.nomeCliente || "",
-      matricolaFiscale: String(matricolaFiscale ?? ""),
-      totale: toNum(s.totale),
-      incasso: computeIncassoTotals([s]),
-    };
-  }).sort((a, b) => a.dataMs - b.dataMs || a.bisuiteId - b.bisuiteId);
+interface RiepilogoBucket {
+  pezzi: number;
+  imponibile: number;
+  imposta: number;
+  lordo: number;
 }
 
-function buildIvaRows(sales: BisuiteSale[]): IvaRow[] {
-  const rows: IvaRow[] = [];
-  for (const s of sales) {
-    const articoli: ArticoloRaw[] = Array.isArray(s.rawData?.articoli) ? s.rawData!.articoli! : [];
-    const dataMs = s.dataVendita ? new Date(s.dataVendita).getTime() : 0;
-    for (const art of articoli) {
-      // Filtro fiscale: solo Prodotti (P) e Servizi (S) producono importi nello scontrino.
-      // Gli articoli Canvass (tipo "C": MIA TIED, ENERGIA W3, FIBRA CF, ASSICURAZIONI...)
-      // sono procacciamenti / contratti e vengono fatturati a parte: NON entrano nella prima nota IVA.
-      if (!isArticoloFiscale(art)) continue;
-
-      const calc = classifyIvaArticolo(art?.dettaglio);
-
-      rows.push({
-        saleId: s.id,
-        bisuiteId: s.bisuiteId,
-        data: s.dataVendita,
-        dataMs: isNaN(dataMs) ? 0 : dataMs,
-        codicePos: s.codicePos || "",
-        nomeNegozio: s.nomeNegozio || "",
-        ragioneSociale: s.ragioneSociale || "",
-        nomeCliente: s.nomeCliente || "",
-        codiceArticolo: String(art?.codiceArticolo ?? art?.codice ?? "").trim(),
-        categoria: (art?.categoria?.nome || "").trim(),
-        tipologia: (art?.tipologia?.nome || "").trim(),
-        descrizione: (art?.descrizione || "").trim(),
-        tipo: String(art?.tipo || "").toUpperCase(),
-        aliquota: calc.aliquotaNormalizzata,
-        aliquotaCalcolata: calc.aliquotaCalcolata,
-        imponibile: calc.imponibile,
-        imposta: calc.imposta,
-        lordo: calc.lordo,
-        fiscalCategory: calc.categoria,
-        naturaCode: calc.naturaCode,
-      });
-    }
-  }
-  return rows.sort((a, b) => a.dataMs - b.dataMs || a.bisuiteId - b.bisuiteId);
+interface IvaRiepilogo {
+  standardArr: Array<{ aliquota: number } & RiepilogoBucket>;
+  nonStandardArr: Array<{ aliquota: number } & RiepilogoBucket>;
+  naturaArr: Array<{ code: string } & RiepilogoBucket>;
+  daVerificare: RiepilogoBucket;
+  fuoriScontrino: RiepilogoBucket;
 }
+
+interface ContabileAggRow {
+  key: string;
+  dataDay: string;
+  dataMs: number;
+  codicePos: string;
+  nomeNegozio: string;
+  scontrini: number;
+  totale: number;
+  incasso: IncassoTotals;
+}
+
+interface PrimaNotaRsGroup {
+  rs: string;
+  salesCount: number;
+  contabileAggRows: ContabileAggRow[];
+  contabileTotals: {
+    totale: number;
+    incasso: IncassoTotals;
+    counts: IncassoTotals;
+  };
+  ivaRiepilogo: IvaRiepilogo;
+  ivaTotals: {
+    imponibile: number;
+    imposta: number;
+    lordo: number;
+    pezzi: number;
+  };
+  ivaTotalCount: number;
+  ivaFilteredCount: number;
+  ivaRows: IvaRow[];
+}
+
+interface PrimaNotaResponse {
+  pdvOptions: Array<[string, string]>;
+  rsOptions: string[];
+  rsGroups: PrimaNotaRsGroup[];
+  totalSalesCount: number;
+  contabileTotals: {
+    totale: number;
+    incasso: IncassoTotals;
+    counts: IncassoTotals;
+  };
+  ivaRiepilogo: IvaRiepilogo;
+  ivaTotals: {
+    imponibile: number;
+    imposta: number;
+    lordo: number;
+    pezzi: number;
+  };
+  ivaAlerts: {
+    nonStandard: { scontrini: number; lordo: number };
+    daVerificare: { scontrini: number; lordo: number };
+  };
+  ivaTotalCount: number;
+  ivaFilteredCount: number;
+  bilancioIvaDebitoByRs: Array<{ rs: string; debito: number }>;
+  coverage: {
+    closedMonths: string[];
+    openMonths: string[];
+    totalRequestedMonths: number;
+    allClosed: boolean;
+  };
+}
+
+const EMPTY_IVA_RIEPILOGO: IvaRiepilogo = {
+  standardArr: [],
+  nonStandardArr: [],
+  naturaArr: [],
+  daVerificare: { pezzi: 0, imponibile: 0, imposta: 0, lordo: 0 },
+  fuoriScontrino: { pezzi: 0, imponibile: 0, imposta: 0, lordo: 0 },
+};
+
+const EMPTY_IVA_TOTALS = { imponibile: 0, imposta: 0, lordo: 0, pezzi: 0 };
+
+const EMPTY_CONTABILE_TOTALS = {
+  totale: 0,
+  incasso: emptyIncassoTotals(),
+  counts: emptyIncassoTotals(),
+};
+
+const EMPTY_IVA_ALERTS = {
+  nonStandard: { scontrini: 0, lordo: 0 },
+  daVerificare: { scontrini: 0, lordo: 0 },
+};
 
 interface IvaExportRow {
   Data: string;
@@ -399,18 +388,30 @@ export default function Amministrazione() {
   const orgId = profile?.organizationId || "";
   const isAuthorized = !!profile && ["admin", "super_admin"].includes(profile.role);
   const queryClient = useQueryClient();
+  const [exportingIva, setExportingIva] = useState(false);
 
   const refreshMutation = useMutation({
-    mutationFn: async () => {
+    mutationFn: async (force?: boolean) => {
       const res = await fetch(apiUrl("/api/bisuite-fetch"), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         credentials: "include",
-        body: JSON.stringify({ start_date: fromDate, end_date: toDate }),
+        body: JSON.stringify({
+          start_date: fromDate,
+          end_date: toDate,
+          force: force === true,
+        }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Errore durante l'aggiornamento");
-      return data as { count?: number; totalFromApi?: number; message?: string; partial?: boolean; failedMonths?: string[] };
+      return data as {
+        count?: number;
+        totalFromApi?: number;
+        message?: string;
+        partial?: boolean;
+        failedMonths?: string[];
+        skippedMonths?: string[];
+      };
     },
     onSuccess: (data) => {
       const partial = !!data.partial;
@@ -431,6 +432,7 @@ export default function Amministrazione() {
           description: data.message || `Importate ${data.count ?? 0} vendite da BiSuite`,
         });
       }
+      queryClient.invalidateQueries({ queryKey: ["/api/bisuite-dw/prima-nota"] });
       queryClient.invalidateQueries({ queryKey: ["/api/bisuite-sales"] });
     },
     onError: (err: Error) => {
@@ -453,23 +455,38 @@ export default function Amministrazione() {
     }
   }, [loading, profile, isAuthorized, toast, setLocation]);
 
-  const { data, isLoading } = useQuery<{ sales: BisuiteSale[]; count: number }>({
-    queryKey: ["/api/bisuite-sales", orgId, fromDate, toDate],
+  const filterPdvParam = useMemo(() => filterPdv.join(","), [filterPdv]);
+
+  const { data: primaNota, isLoading } = useQuery<PrimaNotaResponse>({
+    queryKey: [
+      "/api/bisuite-dw/prima-nota",
+      orgId,
+      fromDate,
+      toDate,
+      filterPdvParam,
+      filterRs,
+      deferredSearch,
+      escludiZero,
+      ivaCategoryFilter,
+    ],
     queryFn: async () => {
       const params = new URLSearchParams();
       if (orgId) params.set("organization_id", orgId);
-      // Filtro per intervallo di date italiane (YYYY-MM-DD inclusi) lato server.
-      // Confronta direttamente la parte data della colonna wall-time italiano,
-      // senza widening ±2h.
       params.set("from", fromDate);
       params.set("to", toDate);
-      const res = await fetch(apiUrl(`/api/bisuite-sales?${params.toString()}`), {
+      if (filterPdvParam) params.set("pdv", filterPdvParam);
+      if (filterRs !== "all") params.set("rs", filterRs);
+      if (deferredSearch) params.set("search", deferredSearch);
+      params.set("escludiZero", escludiZero ? "true" : "false");
+      if (ivaCategoryFilter !== "all") params.set("ivaCategory", ivaCategoryFilter);
+      const res = await fetch(apiUrl(`/api/bisuite-dw/prima-nota?${params.toString()}`), {
         credentials: "include",
       });
-      if (!res.ok) throw new Error("Errore nel caricamento vendite");
+      if (!res.ok) throw new Error("Errore nel caricamento Prima Nota");
       return res.json();
     },
     enabled: !!orgId && isAuthorized && !!fromDate && !!toDate,
+    placeholderData: (prev) => prev,
   });
 
   // ── Spese CdG del periodo (per il Bilancio IVA debito/credito) ──
@@ -488,18 +505,7 @@ export default function Amministrazione() {
     enabled: !!orgId && isAuthorized && !!fromDate && !!toDate,
   });
 
-  // Il backend filtra già per mese italiano lato server (Task #54), quindi qui
-  // basta usare i dati così come sono restituiti.
-  const sales = useMemo(() => data?.sales || [], [data]);
-
-  const pdvOptions = useMemo(() => {
-    const map = new Map<string, string>();
-    for (const s of sales) {
-      const code = s.codicePos || "N/D";
-      if (!map.has(code)) map.set(code, s.nomeNegozio || code);
-    }
-    return Array.from(map.entries()).sort(([a], [b]) => a.localeCompare(b));
-  }, [sales]);
+  const pdvOptions = useMemo(() => primaNota?.pdvOptions ?? [], [primaNota]);
 
   // Opzioni per il selettore multi-PDV condiviso (Task #466).
   const pdvMultiOptions = useMemo(
@@ -507,242 +513,30 @@ export default function Amministrazione() {
     [pdvOptions],
   );
 
-  // Task #367: dedupe per chiave normalizzata (varianti tipo "CMS SRL" vs
-  // "CMS S.R.L" diventano un'unica opzione, primo nome visto come display).
-  const rsOptions = useMemo(() => {
-    const map = new Map<string, string>();
-    for (const s of sales) {
-      if (!s.ragioneSociale) continue;
-      const k = normalizeRsName(s.ragioneSociale);
-      if (k && !map.has(k)) map.set(k, s.ragioneSociale);
-    }
-    return Array.from(map.values()).sort();
-  }, [sales]);
+  const rsOptions = useMemo(() => primaNota?.rsOptions ?? [], [primaNota]);
+  const rsGroups = useMemo(() => primaNota?.rsGroups ?? [], [primaNota]);
+  const totalSalesCount = primaNota?.totalSalesCount ?? 0;
+  const contabileTotals = primaNota?.contabileTotals ?? EMPTY_CONTABILE_TOTALS;
+  const ivaRiepilogo = primaNota?.ivaRiepilogo ?? EMPTY_IVA_RIEPILOGO;
+  const ivaTotals = primaNota?.ivaTotals ?? EMPTY_IVA_TOTALS;
+  const ivaAlerts = primaNota?.ivaAlerts ?? EMPTY_IVA_ALERTS;
+  const ivaTotalCount = primaNota?.ivaTotalCount ?? 0;
+  const ivaFilteredCount = primaNota?.ivaFilteredCount ?? 0;
+  const dwCoverage = primaNota?.coverage ?? null;
 
-  const filteredSales = useMemo(() => {
-    const q = deferredSearch ? deferredSearch.toLowerCase() : "";
-    return sales.filter((s) => {
-      if (filterPdv.length > 0 && !filterPdv.includes(s.codicePos || "N/D")) return false;
-      if (filterRs !== "all" && normalizeRsName(s.ragioneSociale || "") !== normalizeRsName(filterRs)) return false;
-      if (q) {
-        const haystack = [
-          s.codicePos, s.nomeNegozio, s.ragioneSociale, s.nomeAddetto, s.nomeCliente,
-          String(s.bisuiteId),
-        ].filter(Boolean).join(" ").toLowerCase();
-        if (!haystack.includes(q)) return false;
-      }
-      return true;
-    });
-  }, [sales, filterPdv, filterRs, deferredSearch]);
-
-  // I globali sono derivati da rsGroupsBase più in basso (flatMap delle righe
-  // già costruite per RS), evitando un secondo pass O(n) su filteredSales.
-  // Le dichiarazioni concrete avvengono dopo rsGroupsBase.
+  const ivaRows = useMemo(
+    () => rsGroups.flatMap((g) => g.ivaRows),
+    [rsGroups],
+  );
 
   const goToIvaCategory = (cat: IvaCategoria) => {
     setIvaCategoryFilter(cat);
     setTab("iva");
   };
 
-  interface RiepilogoBucket {
-    pezzi: number;
-    imponibile: number;
-    imposta: number;
-    lordo: number;
-  }
-
-  type IvaRiepilogo = {
-    standardArr: Array<{ aliquota: number } & RiepilogoBucket>;
-    nonStandardArr: Array<{ aliquota: number } & RiepilogoBucket>;
-    naturaArr: Array<{ code: string } & RiepilogoBucket>;
-    daVerificare: RiepilogoBucket;
-    fuoriScontrino: RiepilogoBucket;
-  };
-
-  const computeIvaRiepilogo = (rows: IvaRow[]): IvaRiepilogo => {
-    const standard = new Map<number, RiepilogoBucket>();
-    const natura = new Map<string, RiepilogoBucket>();
-    const nonStandard = new Map<number, RiepilogoBucket>();
-    const daVerificare: RiepilogoBucket = { pezzi: 0, imponibile: 0, imposta: 0, lordo: 0 };
-    const fuoriScontrino: RiepilogoBucket = { pezzi: 0, imponibile: 0, imposta: 0, lordo: 0 };
-
-    const addTo = (b: RiepilogoBucket, r: IvaRow) => {
-      b.pezzi++;
-      b.imponibile += r.imponibile;
-      b.imposta += r.imposta;
-      b.lordo += r.lordo;
-    };
-    const ensure = <K,>(map: Map<K, RiepilogoBucket>, k: K): RiepilogoBucket => {
-      let b = map.get(k);
-      if (!b) { b = { pezzi: 0, imponibile: 0, imposta: 0, lordo: 0 }; map.set(k, b); }
-      return b;
-    };
-
-    for (const r of rows) {
-      switch (r.fiscalCategory) {
-        case "standard": addTo(ensure(standard, r.aliquota), r); break;
-        case "non_standard": addTo(ensure(nonStandard, r.aliquota), r); break;
-        case "natura": addTo(ensure(natura, r.naturaCode || "N/D"), r); break;
-        case "da_verificare": addTo(daVerificare, r); break;
-        case "fuori_scontrino": addTo(fuoriScontrino, r); break;
-      }
-    }
-
-    return {
-      standardArr: Array.from(standard.entries()).map(([aliquota, b]) => ({ aliquota, ...b })).sort((a, b) => a.aliquota - b.aliquota),
-      nonStandardArr: Array.from(nonStandard.entries()).map(([aliquota, b]) => ({ aliquota, ...b })).sort((a, b) => a.aliquota - b.aliquota),
-      naturaArr: Array.from(natura.entries()).map(([code, b]) => ({ code, ...b })).sort((a, b) => a.code.localeCompare(b.code)),
-      daVerificare,
-      fuoriScontrino,
-    };
-  };
-
-  const computeIvaTotals = (r: IvaRiepilogo) => {
-    const t = { imponibile: 0, imposta: 0, lordo: 0, pezzi: 0 };
-    for (const e of r.standardArr) { t.imponibile += e.imponibile; t.imposta += e.imposta; t.lordo += e.lordo; t.pezzi += e.pezzi; }
-    for (const e of r.nonStandardArr) { t.imponibile += e.imponibile; t.imposta += e.imposta; t.lordo += e.lordo; t.pezzi += e.pezzi; }
-    for (const e of r.naturaArr) { t.imponibile += e.imponibile; t.lordo += e.lordo; t.pezzi += e.pezzi; }
-    return t;
-  };
-
-  // ── Aggregazione per RS — base pesante (deps: solo filteredSales) ──
-  // Costruisce, una sola volta per cambio dataset/filtri primari, le righe
-  // contabili, le righe IVA non filtrate, il riepilogo IVA, i totali e
-  // l'aggregato per giorno×PDV usato dal corpo della tabella contabile.
-  // Toggle come `escludiZero` o `ivaCategoryFilter` non triggerano più la
-  // ricostruzione contabile, e i chip RS reagiscono istantaneamente perché
-  // questa memo non dipende da `selectedRs`.
-  type ContabileAggRow = {
-    key: string;
-    dataDay: string;
-    dataMs: number;
-    codicePos: string;
-    nomeNegozio: string;
-    scontrini: number;
-    totale: number;
-    incasso: IncassoTotals;
-  };
-  const aggregateContabilePerDayPdv = (rows: ContabileRow[]): ContabileAggRow[] => {
-    const map = new Map<string, ContabileAggRow>();
-    for (const r of rows) {
-      const dataDay = italianDayKey(r.data) || (r.data || "").slice(0, 10);
-      const k = `${dataDay}|${r.codicePos}`;
-      let a = map.get(k);
-      if (!a) {
-        a = {
-          key: k,
-          dataDay,
-          dataMs: r.dataMs,
-          codicePos: r.codicePos,
-          nomeNegozio: r.nomeNegozio,
-          scontrini: 0,
-          totale: 0,
-          incasso: emptyIncassoTotals(),
-        };
-        map.set(k, a);
-      }
-      a.scontrini += 1;
-      a.totale += r.totale || 0;
-      for (const cfg of INCASSO_ITEMS_CONFIG) {
-        a.incasso[cfg.key] = (a.incasso[cfg.key] || 0) + (r.incasso[cfg.key] || 0);
-      }
-    }
-    return Array.from(map.values()).sort(
-      (a, b) => a.dataMs - b.dataMs || a.nomeNegozio.localeCompare(b.nomeNegozio),
-    );
-  };
-
-  const rsGroupsBase = useMemo(() => {
-    // Task #367: raggruppa per chiave normalizzata (primo nome visto come
-    // display), così le varianti della stessa RS finiscono in un solo gruppo.
-    const bySales = new Map<string, { display: string; rows: BisuiteSale[] }>();
-    for (const s of filteredSales) {
-      const display = s.ragioneSociale || "— Senza Ragione Sociale —";
-      const k = normalizeRsName(display);
-      const g = bySales.get(k);
-      if (g) g.rows.push(s); else bySales.set(k, { display, rows: [s] });
-    }
-    return Array.from(bySales.values())
-      .sort((a, b) => a.display.localeCompare(b.display))
-      .map(({ display: rs, rows: gSales }) => {
-        const gContabileRows = buildContabileRows(gSales);
-        const gIvaRowsAll = buildIvaRows(gSales);
-        const gRiepilogo = computeIvaRiepilogo(gIvaRowsAll);
-        return {
-          rs,
-          sales: gSales,
-          contabileRows: gContabileRows,
-          contabileAggRows: aggregateContabilePerDayPdv(gContabileRows),
-          contabileTotals: {
-            totale: gContabileRows.reduce((s, r) => s + r.totale, 0),
-            incasso: computeIncassoTotals(gSales),
-            counts: computeIncassoCounts(gSales),
-          },
-          ivaRowsAll: gIvaRowsAll,
-          ivaRiepilogo: gRiepilogo,
-          ivaTotals: computeIvaTotals(gRiepilogo),
-        };
-      });
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [filteredSales]);
-
-  // Globali derivati: niente più seconda passata su filteredSales.
-  const contabileRows = useMemo(
-    () => rsGroupsBase.flatMap((g) => g.contabileRows),
-    [rsGroupsBase],
-  );
-  const ivaRowsAll = useMemo(
-    () => rsGroupsBase.flatMap((g) => g.ivaRowsAll),
-    [rsGroupsBase],
-  );
-  const ivaRows = useMemo(() => {
-    let rows = ivaRowsAll;
-    if (escludiZero) rows = rows.filter((r) => r.fiscalCategory !== "fuori_scontrino");
-    if (ivaCategoryFilter !== "all") rows = rows.filter((r) => r.fiscalCategory === ivaCategoryFilter);
-    return rows;
-  }, [ivaRowsAll, escludiZero, ivaCategoryFilter]);
-
-  const ivaAlerts = useMemo(() => {
-    const nonStdSales = new Set<string>();
-    const daVerSales = new Set<string>();
-    let nonStdLordo = 0;
-    let daVerLordo = 0;
-    for (const r of ivaRowsAll) {
-      if (r.fiscalCategory === "non_standard") {
-        nonStdSales.add(r.saleId);
-        nonStdLordo += r.lordo;
-      } else if (r.fiscalCategory === "da_verificare") {
-        daVerSales.add(r.saleId);
-        daVerLordo += r.lordo;
-      }
-    }
-    return {
-      nonStandard: { scontrini: nonStdSales.size, lordo: nonStdLordo },
-      daVerificare: { scontrini: daVerSales.size, lordo: daVerLordo },
-    };
-  }, [ivaRowsAll]);
-
-  const contabileTotals = useMemo<{ totale: number; incasso: IncassoTotals; counts: IncassoTotals }>(() => {
-    const incasso = emptyIncassoTotals();
-    const counts = emptyIncassoTotals();
-    let totale = 0;
-    for (const g of rsGroupsBase) {
-      totale += g.contabileTotals.totale;
-      for (const cfg of INCASSO_ITEMS_CONFIG) {
-        incasso[cfg.key] += g.contabileTotals.incasso[cfg.key] || 0;
-        counts[cfg.key] += g.contabileTotals.counts[cfg.key] || 0;
-      }
-    }
-    return { totale, incasso, counts };
-  }, [rsGroupsBase]);
-
-  const ivaRiepilogo = useMemo(() => computeIvaRiepilogo(ivaRowsAll), [ivaRowsAll]);
-  const ivaTotals = useMemo(() => computeIvaTotals(ivaRiepilogo), [ivaRiepilogo]);
-
-  // ── Bilancio IVA per Ragione Sociale: debito (imposta vendite) vs credito
+  // ── Bilancio IVA per Ragione Sociale: debito (imposta vendite da DW) vs credito
   // (IVA spese CdG). Join per nome normalizzato (trim/case/spazi); RS presenti
-  // solo da un lato compaiono con l'altro valore a 0. Il debito riusa le
-  // stesse righe IVA dei totali (natura/da-verificare hanno imposta 0).
+  // solo da un lato compaiono con l'altro valore a 0.
   const bilancioIva = useMemo(() => {
     const norm = normalizeRsName;
     const SENZA_RS = "— Senza Ragione Sociale —";
@@ -754,7 +548,7 @@ export default function Amministrazione() {
       if (!e) { e = { rs: display, debito: 0, credito: 0 }; map.set(key, e); }
       return e;
     };
-    for (const r of ivaRowsAll) ensure(r.ragioneSociale).debito += r.imposta;
+    for (const r of primaNota?.bilancioIvaDebitoByRs ?? []) ensure(r.rs).debito += r.debito;
     for (const s of cdgSpeseBilancioQ.data ?? []) ensure(s.ragioneSociale).credito += toNum(s.iva);
     let rows = Array.from(map.values()).map((e) => ({ ...e, saldo: e.debito - e.credito }));
     if (selectedRs !== "all") rows = rows.filter((e) => norm(e.rs) === norm(selectedRs));
@@ -764,19 +558,7 @@ export default function Amministrazione() {
       { debito: 0, credito: 0, saldo: 0 },
     );
     return { rows, tot, cdgNonAccessibile: cdgSpeseBilancioQ.data === null };
-  }, [ivaRowsAll, cdgSpeseBilancioQ.data, selectedRs]);
-
-  // ── Layer leggero IVA-filtrato: ricava `ivaRows` per RS senza ricostruire
-  // mai contabile/aggregati. Cambiare `escludiZero`/`ivaCategoryFilter` ora
-  // costa O(articoli IVA), non O(scontrini × buildContabile + buildIva).
-  const rsGroups = useMemo(() => {
-    return rsGroupsBase.map((g) => {
-      let gIvaRows = g.ivaRowsAll;
-      if (escludiZero) gIvaRows = gIvaRows.filter((r) => r.fiscalCategory !== "fuori_scontrino");
-      if (ivaCategoryFilter !== "all") gIvaRows = gIvaRows.filter((r) => r.fiscalCategory === ivaCategoryFilter);
-      return { ...g, ivaRows: gIvaRows };
-    });
-  }, [rsGroupsBase, escludiZero, ivaCategoryFilter]);
+  }, [primaNota?.bilancioIvaDebitoByRs, cdgSpeseBilancioQ.data, selectedRs]);
 
   const displayedRsGroups = useMemo(
     () => (selectedRs === "all" ? rsGroups : rsGroups.filter((g) => normalizeRsName(g.rs) === normalizeRsName(selectedRs))),
@@ -788,6 +570,25 @@ export default function Amministrazione() {
       setSelectedRs("all");
     }
   }, [rsGroups, selectedRs]);
+
+  const fetchFullIvaRowsForExport = async (): Promise<IvaRow[]> => {
+    if (ivaFilteredCount <= ivaRows.length) return ivaRows;
+    const params = new URLSearchParams();
+    if (orgId) params.set("organization_id", orgId);
+    params.set("from", fromDate);
+    params.set("to", toDate);
+    if (filterPdvParam) params.set("pdv", filterPdvParam);
+    if (filterRs !== "all") params.set("rs", filterRs);
+    if (deferredSearch) params.set("search", deferredSearch);
+    params.set("escludiZero", escludiZero ? "true" : "false");
+    if (ivaCategoryFilter !== "all") params.set("ivaCategory", ivaCategoryFilter);
+    const res = await fetch(apiUrl(`/api/bisuite-dw/prima-nota/iva-export?${params.toString()}`), {
+      credentials: "include",
+    });
+    if (!res.ok) throw new Error("Errore nel recupero dettaglio IVA per l'export");
+    const json = (await res.json()) as { rows: IvaRow[] };
+    return json.rows ?? [];
+  };
 
   const periodSuffix = `${fromDate}_${toDate}`;
 
@@ -815,40 +616,7 @@ export default function Amministrazione() {
     };
 
     for (const g of rsGroups) {
-      type Agg = {
-        dataDay: string;
-        dataMs: number;
-        codicePos: string;
-        nomeNegozio: string;
-        scontrini: number;
-        totale: number;
-        incasso: Record<keyof IncassoTotals, number>;
-      };
-      const map = new Map<string, Agg>();
-      for (const r of g.contabileRows) {
-        const dataDay = italianDayKey(r.data) || (r.data || "").slice(0, 10);
-        const k = `${dataDay}|${r.codicePos}`;
-        let a = map.get(k);
-        if (!a) {
-          a = {
-            dataDay, dataMs: r.dataMs,
-            codicePos: r.codicePos, nomeNegozio: r.nomeNegozio,
-            scontrini: 0, totale: 0,
-            incasso: Object.fromEntries(INCASSO_ITEMS_CONFIG.map((c) => [c.key, 0])) as Record<keyof IncassoTotals, number>,
-          };
-          map.set(k, a);
-        }
-        a.scontrini += 1;
-        a.totale += r.totale || 0;
-        for (const cfg of INCASSO_ITEMS_CONFIG) {
-          a.incasso[cfg.key] = (a.incasso[cfg.key] || 0) + (r.incasso[cfg.key] || 0);
-        }
-      }
-      const aggRows = Array.from(map.values()).sort(
-        (a, b) => a.dataMs - b.dataMs || a.nomeNegozio.localeCompare(b.nomeNegozio),
-      );
-
-      for (const a of aggRows) {
+      for (const a of g.contabileAggRows) {
         const row = emptyRow();
         row["Data"] = fmtDate(a.dataDay);
         row["Ragione Sociale"] = g.rs;
@@ -873,7 +641,7 @@ export default function Amministrazione() {
       const sub = emptyRow();
       sub["Data"] = "TOTALE RS";
       sub["Ragione Sociale"] = g.rs;
-      sub["Scontrini"] = g.contabileRows.length;
+      sub["Scontrini"] = g.salesCount;
       sub["Totale"] = g.contabileTotals.totale;
       sub["Contanti"] = g.contabileTotals.incasso.contanti;
       sub["POS"] = g.contabileTotals.incasso.pos;
@@ -888,7 +656,7 @@ export default function Amministrazione() {
       sub["Altri"] = g.contabileTotals.incasso.altriPagamenti;
       sheet.push(sub);
 
-      grandTotals.scontrini += g.contabileRows.length;
+      grandTotals.scontrini += g.salesCount;
       grandTotals.totale += g.contabileTotals.totale;
       for (const cfg of INCASSO_ITEMS_CONFIG) {
         grandTotals.incasso[cfg.key] += g.contabileTotals.incasso[cfg.key] || 0;
@@ -959,114 +727,134 @@ export default function Amministrazione() {
     URL.revokeObjectURL(url);
   };
 
-  const exportIva = () => {
-    const wb = XLSX.utils.book_new();
-    const isFiscalAmount = (cat: IvaCategoria) =>
-      cat === "standard" || cat === "non_standard" || cat === "natura";
+  const exportIva = async () => {
+    setExportingIva(true);
+    try {
+      const fullRows = await fetchFullIvaRowsForExport();
+      const wb = XLSX.utils.book_new();
+      const isFiscalAmount = (cat: IvaCategoria) =>
+        cat === "standard" || cat === "non_standard" || cat === "natura";
 
-    const dettaglio: IvaExportRow[] = ivaRows.map((r) => ({
-      "Data": fmtDate(r.data),
-      "ID Scontrino": r.bisuiteId,
-      "Codice POS": r.codicePos,
-      "Punto Vendita": r.nomeNegozio,
-      "Ragione Sociale": r.ragioneSociale,
-      "Cliente": r.nomeCliente,
-      "Codice Articolo": r.codiceArticolo,
-      "Categoria": r.categoria,
-      "Tipologia": r.tipologia,
-      "Descrizione": r.descrizione,
-      "Tipo": r.tipo,
-      "Categoria Fiscale": FISCAL_CATEGORY_LABELS[r.fiscalCategory],
-      "Natura": r.naturaCode || "",
-      "Aliquota %":
-        r.fiscalCategory === "standard" || r.fiscalCategory === "non_standard"
-          ? r.aliquota
-          : "",
-      "Aliquota Calcolata %":
-        r.fiscalCategory === "standard" || r.fiscalCategory === "non_standard"
-          ? Math.round(r.aliquotaCalcolata * 100) / 100
-          : "",
-      "Imponibile": isFiscalAmount(r.fiscalCategory) ? r.imponibile : "",
-      "Imposta": r.fiscalCategory === "standard" || r.fiscalCategory === "non_standard" ? r.imposta : "",
-      "Lordo": isFiscalAmount(r.fiscalCategory) ? r.lordo : "",
-    }));
-    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(dettaglio), "Prima Nota IVA");
+      const dettaglio: IvaExportRow[] = fullRows.map((r) => ({
+        "Data": fmtDate(r.data),
+        "ID Scontrino": r.bisuiteId,
+        "Codice POS": r.codicePos,
+        "Punto Vendita": r.nomeNegozio,
+        "Ragione Sociale": r.ragioneSociale,
+        "Cliente": r.nomeCliente,
+        "Codice Articolo": r.codiceArticolo,
+        "Categoria": r.categoria,
+        "Tipologia": r.tipologia,
+        "Descrizione": r.descrizione,
+        "Tipo": r.tipo,
+        "Categoria Fiscale": FISCAL_CATEGORY_LABELS[r.fiscalCategory],
+        "Natura": r.naturaCode || "",
+        "Aliquota %":
+          r.fiscalCategory === "standard" || r.fiscalCategory === "non_standard"
+            ? r.aliquota
+            : "",
+        "Aliquota Calcolata %":
+          r.fiscalCategory === "standard" || r.fiscalCategory === "non_standard"
+            ? Math.round(r.aliquotaCalcolata * 100) / 100
+            : "",
+        "Imponibile": isFiscalAmount(r.fiscalCategory) ? r.imponibile : "",
+        "Imposta": r.fiscalCategory === "standard" || r.fiscalCategory === "non_standard" ? r.imposta : "",
+        "Lordo": isFiscalAmount(r.fiscalCategory) ? r.lordo : "",
+      }));
+      XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(dettaglio), "Prima Nota IVA");
 
-    const riepilogo: RiepilogoIvaRow[] = [];
-    for (const e of ivaRiepilogo.standardArr) {
+      const riepilogo: RiepilogoIvaRow[] = [];
+      for (const e of ivaRiepilogo.standardArr) {
+        riepilogo.push({
+          "Gruppo": `IVA ${e.aliquota}%`,
+          "Pezzi": e.pezzi,
+          "Imponibile": e.imponibile,
+          "Imposta": e.imposta,
+          "Lordo": e.lordo,
+        });
+      }
+      for (const e of ivaRiepilogo.nonStandardArr) {
+        riepilogo.push({
+          "Gruppo": `Non standard ${e.aliquota}%`,
+          "Pezzi": e.pezzi,
+          "Imponibile": e.imponibile,
+          "Imposta": e.imposta,
+          "Lordo": e.lordo,
+        });
+      }
+      for (const e of ivaRiepilogo.naturaArr) {
+        riepilogo.push({
+          "Gruppo": `Non imponibile ${e.code}`,
+          "Pezzi": e.pezzi,
+          "Imponibile": e.imponibile,
+          "Imposta": 0,
+          "Lordo": e.lordo,
+        });
+      }
+      if (ivaRiepilogo.daVerificare.pezzi > 0) {
+        riepilogo.push({
+          "Gruppo": "Da verificare",
+          "Pezzi": ivaRiepilogo.daVerificare.pezzi,
+          "Imponibile": "",
+          "Imposta": "",
+          "Lordo": ivaRiepilogo.daVerificare.lordo,
+        });
+      }
+      if (ivaRiepilogo.fuoriScontrino.pezzi > 0) {
+        riepilogo.push({
+          "Gruppo": "Fuori scontrino",
+          "Pezzi": ivaRiepilogo.fuoriScontrino.pezzi,
+          "Imponibile": "",
+          "Imposta": "",
+          "Lordo": "",
+        });
+      }
       riepilogo.push({
-        "Gruppo": `IVA ${e.aliquota}%`,
-        "Pezzi": e.pezzi,
-        "Imponibile": e.imponibile,
-        "Imposta": e.imposta,
-        "Lordo": e.lordo,
+        "Gruppo": "TOTALE IVA",
+        "Pezzi": ivaTotals.pezzi,
+        "Imponibile": ivaTotals.imponibile,
+        "Imposta": ivaTotals.imposta,
+        "Lordo": ivaTotals.lordo,
       });
-    }
-    for (const e of ivaRiepilogo.nonStandardArr) {
-      riepilogo.push({
-        "Gruppo": `Non standard ${e.aliquota}%`,
-        "Pezzi": e.pezzi,
-        "Imponibile": e.imponibile,
-        "Imposta": e.imposta,
-        "Lordo": e.lordo,
-      });
-    }
-    for (const e of ivaRiepilogo.naturaArr) {
-      riepilogo.push({
-        "Gruppo": `Non imponibile ${e.code}`,
-        "Pezzi": e.pezzi,
-        "Imponibile": e.imponibile,
-        "Imposta": 0,
-        "Lordo": e.lordo,
-      });
-    }
-    if (ivaRiepilogo.daVerificare.pezzi > 0) {
-      riepilogo.push({
-        "Gruppo": "Da verificare",
-        "Pezzi": ivaRiepilogo.daVerificare.pezzi,
-        "Imponibile": "",
-        "Imposta": "",
-        "Lordo": ivaRiepilogo.daVerificare.lordo,
-      });
-    }
-    if (ivaRiepilogo.fuoriScontrino.pezzi > 0) {
-      riepilogo.push({
-        "Gruppo": "Fuori scontrino",
-        "Pezzi": ivaRiepilogo.fuoriScontrino.pezzi,
-        "Imponibile": "",
-        "Imposta": "",
-        "Lordo": "",
-      });
-    }
-    riepilogo.push({
-      "Gruppo": "TOTALE IVA",
-      "Pezzi": ivaTotals.pezzi,
-      "Imponibile": ivaTotals.imponibile,
-      "Imposta": ivaTotals.imposta,
-      "Lordo": ivaTotals.lordo,
-    });
-    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(riepilogo), "Riepilogo IVA");
+      XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(riepilogo), "Riepilogo IVA");
 
-    // ── Foglio Bilancio IVA (Task #365): debito/credito per Ragione Sociale,
-    // coerente con la card a video (stessi filtri/periodo, incluso selectedRs).
-    // Il bottone di export resta disabilitato finché la query spese CdG è in
-    // volo, quindi qui lo stato è solo ok / no_access / error. In caso di
-    // no_access/error il foglio esce con credito e saldo vuoti + riga NOTA
-    // esplicita (mai uno zero silenzioso).
-    if (bilancioIva.rows.length > 0) {
-      const creditoStatus: CreditoStatus = cdgSpeseBilancioQ.isError
-        ? "error"
-        : bilancioIva.cdgNonAccessibile
-          ? "no_access"
-          : "ok";
-      const bilancio = buildBilancioIvaSheet(bilancioIva.rows, bilancioIva.tot, creditoStatus);
-      XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(bilancio), BILANCIO_IVA_SHEET_NAME);
-    }
+      if (bilancioIva.rows.length > 0) {
+        const creditoStatus: CreditoStatus = cdgSpeseBilancioQ.isError
+          ? "error"
+          : bilancioIva.cdgNonAccessibile
+            ? "no_access"
+            : "ok";
+        const bilancio = buildBilancioIvaSheet(bilancioIva.rows, bilancioIva.tot, creditoStatus);
+        XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(bilancio), BILANCIO_IVA_SHEET_NAME);
+      }
 
-    XLSX.writeFile(wb, `prima_nota_iva_${periodSuffix}.xlsx`);
+      XLSX.writeFile(wb, `prima_nota_iva_${periodSuffix}.xlsx`);
+    } catch (err: unknown) {
+      toast({
+        title: "Errore esportazione IVA",
+        description: err instanceof Error ? err.message : "Errore durante l'esportazione",
+        variant: "destructive",
+      });
+    } finally {
+      setExportingIva(false);
+    }
   };
 
-  const exportRegistroCorrispettivi = () => {
+  const exportRegistroCorrispettivi = async () => {
+    setExportingIva(true);
+    let exportRows: IvaRow[];
+    try {
+      exportRows = await fetchFullIvaRowsForExport();
+    } catch (err: unknown) {
+      setExportingIva(false);
+      toast({
+        title: "Errore esportazione Registro Corrispettivi",
+        description: err instanceof Error ? err.message : "Errore durante l'esportazione",
+        variant: "destructive",
+      });
+      return;
+    }
+    setExportingIva(false);
     const SEP = ";";
     const fmtNum = (v: number) =>
       (Math.round(v * 100) / 100).toLocaleString("it-IT", {
@@ -1127,7 +915,7 @@ export default function Amministrazione() {
       return b;
     };
 
-    for (const r of ivaRows) {
+    for (const r of exportRows) {
       if (r.fiscalCategory === "standard" || r.fiscalCategory === "non_standard") {
         const d = ensureDay(r);
         const b = ensureAliquota(d, r.aliquota);
@@ -1428,9 +1216,26 @@ export default function Amministrazione() {
                   Analisi
                 </TabsTrigger>
               </TabsList>
-              <div className="flex flex-col sm:flex-row gap-2">
+              <div className="flex flex-col sm:flex-row sm:items-center gap-2 flex-wrap">
+                {dwCoverage && dwCoverage.closedMonths.length > 0 && (
+                  <Badge
+                    variant="secondary"
+                    className="gap-1.5 py-1 px-2.5 text-xs font-normal"
+                    data-testid="badge-dw-coverage"
+                    title={
+                      dwCoverage.allClosed
+                        ? "Tutti i mesi del periodo selezionato sono già salvati come mesi chiusi nell'archivio locale."
+                        : `${dwCoverage.closedMonths.length} mesi chiusi in archivio locale; i restanti verranno sincronizzati a delta.`
+                    }
+                  >
+                    <Database className="h-3.5 w-3.5 text-primary" />
+                    {dwCoverage.allClosed
+                      ? `Archivio locale completo (${dwCoverage.closedMonths.length}/${dwCoverage.totalRequestedMonths} mesi)`
+                      : `Archivio locale: ${dwCoverage.closedMonths.length}/${dwCoverage.totalRequestedMonths} mesi chiusi`}
+                  </Badge>
+                )}
                 <Button
-                  onClick={() => refreshMutation.mutate()}
+                  onClick={() => refreshMutation.mutate(false)}
                   disabled={refreshMutation.isPending || !orgId}
                   variant="default"
                   data-testid="button-refresh-bisuite"
@@ -1442,16 +1247,28 @@ export default function Amministrazione() {
                   )}
                   {refreshMutation.isPending ? "Aggiornamento..." : "Aggiorna Dati"}
                 </Button>
+                {dwCoverage && dwCoverage.closedMonths.length > 0 && (
+                  <Button
+                    onClick={() => refreshMutation.mutate(true)}
+                    disabled={refreshMutation.isPending || !orgId}
+                    variant="outline"
+                    size="sm"
+                    data-testid="button-force-refresh-bisuite"
+                    title="Riscarica da BiSuite anche i mesi storici già chiusi in archivio locale"
+                  >
+                    Forza risincronizzo
+                  </Button>
+                )}
               {tab === "contabile" ? (
                 <>
-                  <Button onClick={exportContabile} disabled={contabileRows.length === 0} data-testid="button-export-contabile">
+                  <Button onClick={exportContabile} disabled={totalSalesCount === 0} data-testid="button-export-contabile">
                     <Download className="h-4 w-4 mr-2" />
                     Esporta aggregato giornaliero
                   </Button>
                   <Button
                     variant="outline"
                     onClick={exportContabileCsv}
-                    disabled={contabileRows.length === 0}
+                    disabled={totalSalesCount === 0}
                     data-testid="button-export-contabile-csv"
                   >
                     <FileText className="h-4 w-4 mr-2" />
@@ -1462,14 +1279,14 @@ export default function Amministrazione() {
                 <>
                   {/* Disabilitato anche finché la query spese CdG (credito Bilancio IVA)
                       è in volo: altrimenti l'Excel uscirebbe con credito 0 "silenzioso". */}
-                  <Button onClick={exportIva} disabled={ivaRows.length === 0 || cdgSpeseBilancioQ.isLoading} data-testid="button-export-iva">
-                    <Download className="h-4 w-4 mr-2" />
+                  <Button onClick={exportIva} disabled={ivaFilteredCount === 0 || cdgSpeseBilancioQ.isLoading || exportingIva} data-testid="button-export-iva">
+                    {exportingIva ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : <Download className="h-4 w-4 mr-2" />}
                     Esporta IVA
                   </Button>
                   <Button
                     variant="outline"
                     onClick={exportRegistroCorrispettivi}
-                    disabled={ivaRows.length === 0}
+                    disabled={ivaFilteredCount === 0 || exportingIva}
                     data-testid="button-export-registro-corrispettivi"
                   >
                     <FileText className="h-4 w-4 mr-2" />
@@ -1510,7 +1327,7 @@ export default function Amministrazione() {
                     <Building2 className="h-3 w-3" />
                     {g.rs}
                     <span className="opacity-70">
-                      ({tab === "contabile" ? g.contabileRows.length : g.ivaRows.length})
+                      ({tab === "contabile" ? g.salesCount : g.ivaFilteredCount})
                     </span>
                   </button>
                 ))}
@@ -1525,7 +1342,7 @@ export default function Amministrazione() {
                   <div className="flex items-center gap-2 px-1">
                     <Building2 className="h-4 w-4 text-primary" />
                     <h2 className="text-sm font-semibold uppercase tracking-wide text-foreground/90" data-testid={`rs-header-${g.rs}`}>{g.rs}</h2>
-                    <Badge variant="secondary" className="text-[10px]">{g.contabileRows.length} scontrini</Badge>
+                    <Badge variant="secondary" className="text-[10px]">{g.salesCount} scontrini</Badge>
                   </div>
 
                   <Card>
@@ -1533,7 +1350,7 @@ export default function Amministrazione() {
                       <CardTitle className="text-sm flex items-center justify-between">
                         <span>Riepilogo per Metodo Pagamento</span>
                         <span className="text-xs font-normal text-muted-foreground">
-                          Scontrini: <span className="font-semibold text-foreground" data-testid={`header-scontrini-${g.rs}`}>{g.contabileRows.length.toLocaleString("it-IT")}</span>
+                          Scontrini: <span className="font-semibold text-foreground" data-testid={`header-scontrini-${g.rs}`}>{g.salesCount.toLocaleString("it-IT")}</span>
                           {" · "}
                           Totale: <span className="font-semibold text-foreground">{fmtCurrency(g.contabileTotals.totale)}</span>
                         </span>
@@ -1541,7 +1358,7 @@ export default function Amministrazione() {
                     </CardHeader>
                     <CardContent>
                       <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 text-sm">
-                        <div><div className="text-xs text-muted-foreground">Scontrini</div><div className="font-semibold" data-testid={`totals-scontrini-${g.rs}`}>{g.contabileRows.length.toLocaleString("it-IT")}</div></div>
+                        <div><div className="text-xs text-muted-foreground">Scontrini</div><div className="font-semibold" data-testid={`totals-scontrini-${g.rs}`}>{g.salesCount.toLocaleString("it-IT")}</div></div>
                         <div><div className="text-xs text-muted-foreground">Totale</div><div className="font-semibold" data-testid={`totals-totale-${g.rs}`}>{fmtCurrency(g.contabileTotals.totale)}</div></div>
                         {INCASSO_ITEMS_CONFIG.map((cfg) => (
                           <div key={cfg.key}>
@@ -1600,11 +1417,11 @@ export default function Amministrazione() {
                               ));
                             })()}
                           </TableBody>
-                          {g.contabileRows.length > 0 && (
+                          {g.salesCount > 0 && (
                             <TableFooter>
                               <TableRow data-testid={`row-contabile-totals-${g.rs}`}>
                                 <TableCell colSpan={2} className="text-xs font-bold whitespace-nowrap">TOTALE {g.rs}</TableCell>
-                                <TableCell className="text-xs text-right font-bold font-mono tabular-nums">{g.contabileRows.length}</TableCell>
+                                <TableCell className="text-xs text-right font-bold font-mono tabular-nums">{g.salesCount}</TableCell>
                                 <TableCell className="text-xs text-right font-bold whitespace-nowrap">{fmtCurrency(g.contabileTotals.totale)}</TableCell>
                                 {INCASSO_ITEMS_CONFIG.map((cfg) => (
                                   <TableCell key={cfg.key} className={`text-xs text-right font-bold whitespace-nowrap ${cfg.color}`}>
@@ -1626,7 +1443,7 @@ export default function Amministrazione() {
                   <CardHeader className="pb-3">
                     <CardTitle className="text-sm flex items-center justify-between">
                       <span className="flex items-center gap-2"><BookOpen className="h-4 w-4 text-primary" />Totale Generale (tutte le RS)</span>
-                      <Badge variant="outline" data-testid="badge-contabile-count">{contabileRows.length} scontrini</Badge>
+                      <Badge variant="outline" data-testid="badge-contabile-count">{totalSalesCount} scontrini</Badge>
                     </CardTitle>
                   </CardHeader>
                   <CardContent>
@@ -1754,7 +1571,7 @@ export default function Amministrazione() {
                   <div className="flex items-center gap-2 px-1">
                     <Building2 className="h-4 w-4 text-primary" />
                     <h2 className="text-sm font-semibold uppercase tracking-wide text-foreground/90" data-testid={`rs-iva-header-${g.rs}`}>{g.rs}</h2>
-                    <Badge variant="secondary" className="text-[10px]">{g.ivaRowsAll.length} articoli</Badge>
+                    <Badge variant="secondary" className="text-[10px]">{g.ivaTotalCount} articoli</Badge>
                   </div>
 
                   <Card>
@@ -1914,9 +1731,9 @@ export default function Amministrazione() {
                           </TableBody>
                         </Table>
                       </ScrollableTable>
-                      {g.ivaRows.length > 500 && (
+                      {g.ivaFilteredCount > g.ivaRows.length && (
                         <div className="p-3 text-center text-xs text-muted-foreground border-t">
-                          Visualizzati i primi 500 articoli su {g.ivaRows.length}. Esporta in Excel per il dettaglio completo.
+                          Visualizzati i primi {g.ivaRows.length} articoli su {g.ivaFilteredCount}. Esporta in Excel per il dettaglio completo.
                         </div>
                       )}
                     </CardContent>
@@ -1930,7 +1747,7 @@ export default function Amministrazione() {
                   <CardHeader className="pb-3">
                     <CardTitle className="text-sm flex items-center justify-between">
                       <span className="flex items-center gap-2"><Receipt className="h-4 w-4 text-primary" />Totale IVA Generale (tutte le RS)</span>
-                      <Badge variant="outline" data-testid="badge-iva-count">{ivaRowsAll.length} articoli</Badge>
+                      <Badge variant="outline" data-testid="badge-iva-count">{ivaTotalCount} articoli</Badge>
                     </CardTitle>
                   </CardHeader>
                   <CardContent>

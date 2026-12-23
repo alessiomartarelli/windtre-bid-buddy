@@ -30,6 +30,7 @@ import { computePlafondSaldi } from "./plafondRicariche";
 import { toItalianWallTime, runBisuiteFetchForOrg, formatFailedMonths } from "./bisuiteFetch";
 import { BisuiteFetchCoordinator } from "./bisuiteFetchCoordinator";
 import { backfillDwForOrg, getDwCoverage } from "./bisuiteDataWarehouse";
+import { queryPrimaNotaFromDw, queryPrimaNotaIvaExportFromDw } from "./primaNotaDw";
 import {
   extractRechargeSales,
   getRicaricheAnalysisProvidersForBrands,
@@ -4069,6 +4070,93 @@ export async function registerRoutes(
       console.error("DW backfill error:", error);
       const msg = error instanceof Error ? error.message : String(error);
       res.status(500).json({ error: "Errore durante il backfill del Data Warehouse", details: msg });
+    }
+  });
+
+  // Prima Nota Contabile & IVA server-side su Mini Data Warehouse (Task #728)
+  app.get("/api/bisuite-dw/prima-nota", isAuthenticated, requireModule(["amministrazione", "vendite_bisuite"]), async (req: any, res) => {
+    try {
+      const profile = await storage.getProfile(req.session.userId);
+      if (!profile?.organizationId || !["admin", "super_admin"].includes(profile.role)) {
+        return res.status(403).json({ error: "Accesso riservato agli amministratori" });
+      }
+      const orgId = (req.query.organization_id as string) || profile.organizationId;
+      if (profile.role !== "super_admin" && orgId !== profile.organizationId) {
+        return res.status(403).json({ error: "Non puoi accedere ai dati di un'altra organizzazione" });
+      }
+      const fromYMD = toItalianYMD(req.query.from as string | undefined);
+      const toYMD = toItalianYMD(req.query.to as string | undefined);
+      if (!fromYMD || !toYMD) {
+        return res.status(400).json({ error: "Parametri from/to non validi (atteso YYYY-MM-DD)" });
+      }
+      const rawPdv = typeof req.query.pdv === "string" ? req.query.pdv : "";
+      const filterPdvs = rawPdv ? rawPdv.split(",").map((s: string) => s.trim()).filter(Boolean) : [];
+      const filterRs = typeof req.query.rs === "string" && req.query.rs.trim() ? req.query.rs.trim() : "all";
+      const search = typeof req.query.search === "string" ? req.query.search : "";
+      const escludiZero = req.query.escludiZero !== "false";
+      const ivaCategory = typeof req.query.ivaCategory === "string" && req.query.ivaCategory.trim()
+        ? req.query.ivaCategory.trim()
+        : "all";
+      const ivaLimit = req.query.ivaLimit ? parseInt(String(req.query.ivaLimit), 10) : 500;
+
+      const payload = await queryPrimaNotaFromDw({
+        orgId,
+        fromYMD,
+        toYMD,
+        filterPdvs,
+        filterRs,
+        search,
+        escludiZero,
+        ivaCategory,
+        ivaLimit: Number.isFinite(ivaLimit) ? ivaLimit : 500,
+      });
+      res.json(payload);
+    } catch (error: unknown) {
+      console.error("DW Prima Nota error:", error);
+      const msg = error instanceof Error ? error.message : String(error);
+      res.status(500).json({ error: "Errore nel caricamento Prima Nota", details: msg });
+    }
+  });
+
+  app.get("/api/bisuite-dw/prima-nota/iva-export", isAuthenticated, requireModule(["amministrazione", "vendite_bisuite"]), async (req: any, res) => {
+    try {
+      const profile = await storage.getProfile(req.session.userId);
+      if (!profile?.organizationId || !["admin", "super_admin"].includes(profile.role)) {
+        return res.status(403).json({ error: "Accesso riservato agli amministratori" });
+      }
+      const orgId = (req.query.organization_id as string) || profile.organizationId;
+      if (profile.role !== "super_admin" && orgId !== profile.organizationId) {
+        return res.status(403).json({ error: "Non puoi accedere ai dati di un'altra organizzazione" });
+      }
+      const fromYMD = toItalianYMD(req.query.from as string | undefined);
+      const toYMD = toItalianYMD(req.query.to as string | undefined);
+      if (!fromYMD || !toYMD) {
+        return res.status(400).json({ error: "Parametri from/to non validi (atteso YYYY-MM-DD)" });
+      }
+      const rawPdv = typeof req.query.pdv === "string" ? req.query.pdv : "";
+      const filterPdvs = rawPdv ? rawPdv.split(",").map((s: string) => s.trim()).filter(Boolean) : [];
+      const filterRs = typeof req.query.rs === "string" && req.query.rs.trim() ? req.query.rs.trim() : "all";
+      const search = typeof req.query.search === "string" ? req.query.search : "";
+      const escludiZero = req.query.escludiZero !== "false";
+      const ivaCategory = typeof req.query.ivaCategory === "string" && req.query.ivaCategory.trim()
+        ? req.query.ivaCategory.trim()
+        : "all";
+
+      const rows = await queryPrimaNotaIvaExportFromDw({
+        orgId,
+        fromYMD,
+        toYMD,
+        filterPdvs,
+        filterRs,
+        search,
+        escludiZero,
+        ivaCategory,
+      });
+      res.json({ rows, count: rows.length });
+    } catch (error: unknown) {
+      console.error("DW Prima Nota IVA export error:", error);
+      const msg = error instanceof Error ? error.message : String(error);
+      res.status(500).json({ error: "Errore nell'esportazione Prima Nota IVA", details: msg });
     }
   });
 
