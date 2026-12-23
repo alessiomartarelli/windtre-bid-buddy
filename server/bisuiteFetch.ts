@@ -8,6 +8,15 @@ import {
   evaluateCjT0Shift,
   formatCjT0ShiftMessage,
 } from "../shared/customerJourney";
+import {
+  chunkYearMonth,
+  isFullMonthChunk,
+  planMonthlySyncChunks,
+} from "../shared/bisuiteDataWarehouse";
+import {
+  getClosedSyncMonths,
+  recordSyncMonthCoverage,
+} from "./bisuiteDataWarehouse";
 
 /**
  * Risolve le credenziali BiSuite per una org leggendole da
@@ -225,6 +234,7 @@ export interface BisuiteFetchResult {
   inserted: number;
   updated: number;
   chunks: number;
+  skippedMonths: string[];
   failedChunks: Array<{ from: string; to: string; error: string }>;
   reconciled?: { from: string; to: string; deleted: number };
 }
@@ -418,25 +428,54 @@ async function fetchSalesRange(
  */
 export async function runBisuiteFetchForOrg(
   orgId: string,
-  opts?: { startDate?: string; endDate?: string; reconcile?: boolean },
+  opts?: { startDate?: string; endDate?: string; reconcile?: boolean; force?: boolean },
 ): Promise<BisuiteFetchResult> {
   const resolved = await resolveBisuiteCredentials(orgId);
   if (!resolved) {
     throw new Error(`Credenziali BiSuite assenti per org ${orgId}`);
   }
 
-  const apiUrlStr = resolved.apiUrl;
-  const tokenUrl = deriveTokenEndpoint(apiUrlStr);
-  const token = await getBisuiteToken(tokenUrl, resolved.clientId, resolved.clientSecret);
-
   const today = new Date();
+  const italianNow = toItalianWallTime(today);
+  const italianTodayYMD = italianNow
+    ? `${italianNow.getUTCFullYear()}-${String(italianNow.getUTCMonth() + 1).padStart(2, "0")}-${String(italianNow.getUTCDate()).padStart(2, "0")}`
+    : ymd(today);
   const defaultFrom = `${today.getFullYear()}-01-01`;
   const tomorrow = new Date(today.getTime() + 24 * 3600 * 1000);
   const defaultTo = ymd(tomorrow);
 
   const startYMD = opts?.startDate || defaultFrom;
   const endYMD = opts?.endDate || defaultTo;
-  const chunks = buildMonthlyChunks(startYMD, endYMD);
+  const allChunks = buildMonthlyChunks(startYMD, endYMD);
+
+  // Sync intelligente a delta (Task #727): salta i mesi storici chiusi già
+  // acquisiti nel Data Warehouse locale, a meno di `force: true` o `reconcile: true`.
+  const forceFullFetch = opts?.force === true || opts?.reconcile === true;
+  const closedMonths = forceFullFetch ? new Set<string>() : await getClosedSyncMonths(orgId);
+  const { toFetch: chunks, skippedMonths } = planMonthlySyncChunks(allChunks, closedMonths, {
+    force: forceFullFetch,
+    italianTodayYMD,
+  });
+
+  if (chunks.length === 0) {
+    console.log(
+      `[bisuite-fetch] org=${orgId} ${startYMD}→${endYMD}: tutti i ${skippedMonths.length} mesi ` +
+        `sono già chiusi nel Data Warehouse locale (skip API BiSuite)`,
+    );
+    return {
+      orgId,
+      totalFromApi: 0,
+      inserted: 0,
+      updated: 0,
+      chunks: 0,
+      skippedMonths,
+      failedChunks: [],
+    };
+  }
+
+  const apiUrlStr = resolved.apiUrl;
+  const tokenUrl = deriveTokenEndpoint(apiUrlStr);
+  const token = await getBisuiteToken(tokenUrl, resolved.clientId, resolved.clientSecret);
 
   const salesEndpoint = deriveSalesEndpoint(apiUrlStr);
   // Threshold catturata PRIMA del fetch dal CLOCK del DB (non dal Node):
@@ -465,6 +504,14 @@ export async function runBisuiteFetchForOrg(
         totalFromApi += sales.length;
         totalInserted += stats.inserted;
         totalUpdated += stats.updated;
+        const ym = chunkYearMonth(c);
+        if (ym) {
+          await recordSyncMonthCoverage(orgId, ym, {
+            isFullMonth: isFullMonthChunk(c, ym),
+            salesCount: sales.length,
+            italianTodayYMD,
+          });
+        }
         const retryNote = attempt > 1 ? ` (riuscito al tentativo ${attempt}/${BISUITE_CHUNK_MAX_ATTEMPTS})` : "";
         console.log(
           `[bisuite-chunk] org=${orgId} ${c.from}→${c.to}: api=${sales.length} ` +
@@ -570,6 +617,7 @@ export async function runBisuiteFetchForOrg(
     inserted: totalInserted,
     updated: totalUpdated,
     chunks: chunks.length,
+    skippedMonths,
     failedChunks,
     reconciled,
   };

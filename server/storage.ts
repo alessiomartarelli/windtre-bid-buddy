@@ -10,6 +10,8 @@ import { buildGettoneJourneys, filterGettoneByInsertDate, filterGettoneByDate, f
 import { createHash } from "node:crypto";
 import { CjSimDiagnosticCache } from "./cjSimDiagnosticCache";
 import { extractPdvDestinazione } from "../shared/pdvView";
+import { syncDwAfterDeletedDates, syncDwForSales } from "./bisuiteDataWarehouse";
+import { bisuiteSyncMonths, dwDailySummary } from "@shared/schema";
 
 // Esecutore DB: `db` oppure la transazione corrente (`db.transaction(tx => ...)`).
 type DbExecutor = Parameters<Parameters<typeof db.transaction>[0]>[0];
@@ -667,10 +669,27 @@ export class DatabaseStorage implements IStorage {
             lastSeenAt: sql`now()`,
           },
         })
-        .returning({ wasInserted: sql<boolean>`(xmax = 0)` });
+        .returning({
+          id: bisuiteSales.id,
+          organizationId: bisuiteSales.organizationId,
+          bisuiteId: bisuiteSales.bisuiteId,
+          dataVendita: bisuiteSales.dataVendita,
+          codicePos: bisuiteSales.codicePos,
+          nomeNegozio: bisuiteSales.nomeNegozio,
+          ragioneSociale: bisuiteSales.ragioneSociale,
+          nomeAddetto: bisuiteSales.nomeAddetto,
+          nomeCliente: bisuiteSales.nomeCliente,
+          totale: bisuiteSales.totale,
+          stato: bisuiteSales.stato,
+          rawData: bisuiteSales.rawData,
+          wasInserted: sql<boolean>`(xmax = 0)`,
+        });
       for (const row of result) {
         if (row.wasInserted) inserted++;
         else updated++;
+      }
+      if (result.length > 0) {
+        await syncDwForSales(result);
       }
     }
     return { inserted, updated, total: inserted + updated };
@@ -867,6 +886,8 @@ export class DatabaseStorage implements IStorage {
 
   async deleteBisuiteSalesByOrg(orgId: string): Promise<void> {
     await db.delete(bisuiteSales).where(eq(bisuiteSales.organizationId, orgId));
+    await db.delete(dwDailySummary).where(eq(dwDailySummary.organizationId, orgId));
+    await db.delete(bisuiteSyncMonths).where(eq(bisuiteSyncMonths.organizationId, orgId));
   }
 
   /**
@@ -889,7 +910,10 @@ export class DatabaseStorage implements IStorage {
       sql`${bisuiteSales.dataVendita}::date >= ${fromYMD}::date`,
       sql`${bisuiteSales.dataVendita}::date <= ${toYMD}::date`,
       sql`(${bisuiteSales.lastSeenAt} IS NULL OR ${bisuiteSales.lastSeenAt} < ${threshold.toISOString()})`,
-    )).returning({ id: bisuiteSales.id });
+    )).returning({ id: bisuiteSales.id, dataVendita: bisuiteSales.dataVendita });
+    if (result.length > 0) {
+      await syncDwAfterDeletedDates(orgId, result.map((r) => r.dataVendita));
+    }
     return { deleted: result.length };
   }
 

@@ -29,6 +29,7 @@ import { cdgStorage } from "./cdgStorage";
 import { computePlafondSaldi } from "./plafondRicariche";
 import { toItalianWallTime, runBisuiteFetchForOrg, formatFailedMonths } from "./bisuiteFetch";
 import { BisuiteFetchCoordinator } from "./bisuiteFetchCoordinator";
+import { backfillDwForOrg, getDwCoverage } from "./bisuiteDataWarehouse";
 import {
   extractRechargeSales,
   getRicaricheAnalysisProvidersForBrands,
@@ -3962,8 +3963,9 @@ export async function registerRoutes(
       }
 
       const orgId = profile.organizationId;
-      const { start_date, end_date, automatic } = req.body;
+      const { start_date, end_date, automatic, force } = req.body;
       const isAutomatic = automatic === true;
+      const isForce = force === true;
       const italianNow = toItalianWallTime(new Date());
       const today = italianNow
         ? `${italianNow.getUTCFullYear()}-${String(italianNow.getUTCMonth() + 1).padStart(2, "0")}-${String(italianNow.getUTCDate()).padStart(2, "0")}`
@@ -3991,6 +3993,7 @@ export async function registerRoutes(
         fetch: () => runBisuiteFetchForOrg(orgId, {
           startDate: start_date,
           endDate: end_date,
+          force: isForce,
         }),
       });
       if (coordinated.kind === "skipped") {
@@ -4008,7 +4011,12 @@ export async function registerRoutes(
 
       const partial = r.failedChunks.length > 0;
       const failedMonths = partial ? formatFailedMonths(r.failedChunks) : [];
-      const baseMsg = `Sincronizzate ${r.totalFromApi} vendite (nuove ${r.inserted}, aggiornate ${r.updated})`;
+      const skippedCount = r.skippedMonths.length;
+      const baseMsg = r.chunks === 0 && skippedCount > 0
+        ? `Periodo già coperto nel Data Warehouse locale (${skippedCount} ${skippedCount === 1 ? "mese chiuso" : "mesi chiusi"} riutilizzati)`
+        : skippedCount > 0
+          ? `Sincronizzate ${r.totalFromApi} vendite (nuove ${r.inserted}, aggiornate ${r.updated}; ${skippedCount} ${skippedCount === 1 ? "mese chiuso" : "mesi chiusi"} già in locale)`
+          : `Sincronizzate ${r.totalFromApi} vendite (nuove ${r.inserted}, aggiornate ${r.updated})`;
       const message = partial
         ? `${baseMsg}. Sync parziale: mesi non aggiornati ${failedMonths.join(", ")}.`
         : baseMsg;
@@ -4023,6 +4031,7 @@ export async function registerRoutes(
         inserted: r.inserted,
         updated: r.updated,
         chunks: r.chunks,
+        skippedMonths: r.skippedMonths,
         failedChunks: r.failedChunks,
         failedMonths,
       });
@@ -4030,6 +4039,36 @@ export async function registerRoutes(
       console.error("BiSuite fetch error:", error);
       const msg = error instanceof Error ? error.message : String(error);
       res.status(500).json({ error: "Errore durante l'importazione", details: msg });
+    }
+  });
+
+  // Mini Data Warehouse BiSuite (Task #727): copertura locale + backfill paginato (solo admin)
+  app.get("/api/bisuite-dw/coverage", isAuthenticated, requireModule(["vendite_bisuite", "amministrazione", "gara_dashboard"]), async (req: any, res) => {
+    try {
+      const profile = await storage.getProfile(req.session.userId);
+      if (!profile?.organizationId || !["admin", "super_admin"].includes(profile.role)) {
+        return res.status(403).json({ error: "Accesso riservato agli amministratori" });
+      }
+      const coverage = await getDwCoverage(profile.organizationId);
+      res.json(coverage);
+    } catch (error: unknown) {
+      console.error("DW coverage error:", error);
+      res.status(500).json({ error: "Errore nel recupero stato Data Warehouse" });
+    }
+  });
+
+  app.post("/api/bisuite-dw/backfill", isAuthenticated, requireModule(["vendite_bisuite", "amministrazione", "gara_dashboard"]), async (req: any, res) => {
+    try {
+      const profile = await storage.getProfile(req.session.userId);
+      if (!profile?.organizationId || !["admin", "super_admin"].includes(profile.role)) {
+        return res.status(403).json({ error: "Accesso riservato agli amministratori" });
+      }
+      const result = await backfillDwForOrg(profile.organizationId);
+      res.json({ success: true, ...result });
+    } catch (error: unknown) {
+      console.error("DW backfill error:", error);
+      const msg = error instanceof Error ? error.message : String(error);
+      res.status(500).json({ error: "Errore durante il backfill del Data Warehouse", details: msg });
     }
   });
 
@@ -5846,6 +5885,18 @@ export async function registerRoutes(
         if (normLow(newCodice) !== normLow(oldCodicePos)) {
           await db.execute(sql`
             UPDATE bisuite_sales SET codice_pos = ${newCodice}
+             WHERE organization_id = ${orgId} AND codice_pos = ${oldCodicePos}
+          `);
+          await db.execute(sql`
+            UPDATE dw_sales SET codice_pos = ${newCodice}, updated_at = now()
+             WHERE organization_id = ${orgId} AND codice_pos = ${oldCodicePos}
+          `);
+          await db.execute(sql`
+            UPDATE dw_sale_items SET codice_pos = ${newCodice}
+             WHERE organization_id = ${orgId} AND codice_pos = ${oldCodicePos}
+          `);
+          await db.execute(sql`
+            UPDATE dw_daily_summary SET codice_pos = ${newCodice}, updated_at = now()
              WHERE organization_id = ${orgId} AND codice_pos = ${oldCodicePos}
           `);
           // Best-effort: rinomina codicePos anche dentro i blob jsonb di

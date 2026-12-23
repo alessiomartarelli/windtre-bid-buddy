@@ -1,4 +1,4 @@
-import { pgTable, text, varchar, timestamp, jsonb, index, boolean, integer, uniqueIndex, numeric, date } from "drizzle-orm/pg-core";
+import { pgTable, text, varchar, timestamp, jsonb, index, boolean, integer, uniqueIndex, numeric, date, doublePrecision } from "drizzle-orm/pg-core";
 import { createInsertSchema } from "drizzle-zod";
 import { z } from "zod";
 import { relations, sql } from "drizzle-orm";
@@ -182,6 +182,149 @@ export const bisuiteSales = pgTable("bisuite_sales", {
   index("IDX_bisuite_sales_last_seen").on(table.lastSeenAt),
   uniqueIndex("UQ_bisuite_sales_org_bisuite_id").on(table.organizationId, table.bisuiteId),
 ]);
+
+// === Mini Data Warehouse BiSuite (Task #727) ===
+// Layer analitico normalizzato alimentato a delta da `bisuite_sales`:
+// - `dw_sales`: testata vendita piatta + ripartizione incassi in centesimi (niente raw_data JSONB)
+// - `dw_sale_items`: 1 riga per articolo venduto con classificazione IVA/fiscale già estratta
+// - `dw_daily_summary`: riepilogo giornaliero pre-aggregato per org/data/POS/negozio/RS (non annullate)
+// - `bisuite_sync_months`: copertura mensile per saltare i mesi storici chiusi nei sync incrementali
+export const dwSales = pgTable("dw_sales", {
+  id: varchar("id").primaryKey().references(() => bisuiteSales.id, { onDelete: "cascade" }),
+  organizationId: varchar("organization_id").references(() => organizations.id, { onDelete: "cascade" }).notNull(),
+  bisuiteId: integer("bisuite_id").notNull(),
+  saleDate: date("sale_date"),
+  dataVendita: timestamp("data_vendita"),
+  codicePos: varchar("codice_pos").notNull().default(""),
+  nomeNegozio: varchar("nome_negozio").notNull().default(""),
+  ragioneSociale: varchar("ragione_sociale").notNull().default(""),
+  nomeAddetto: varchar("nome_addetto").notNull().default(""),
+  nomeCliente: varchar("nome_cliente").notNull().default(""),
+  matricolaFiscale: varchar("matricola_fiscale").notNull().default(""),
+  stato: varchar("stato").notNull().default(""),
+  isAnnullata: boolean("is_annullata").notNull().default(false),
+  totaleCents: integer("totale_cents").notNull().default(0),
+  contantiCents: integer("contanti_cents").notNull().default(0),
+  posCents: integer("pos_cents").notNull().default(0),
+  finanziatoCents: integer("finanziato_cents").notNull().default(0),
+  varCents: integer("var_cents").notNull().default(0),
+  nonScontrinatoCents: integer("non_scontrinato_cents").notNull().default(0),
+  nonScontrinatoPosCents: integer("non_scontrinato_pos_cents").notNull().default(0),
+  bonificiCents: integer("bonifici_cents").notNull().default(0),
+  assegniCents: integer("assegni_cents").notNull().default(0),
+  buoniCents: integer("buoni_cents").notNull().default(0),
+  couponCents: integer("coupon_cents").notNull().default(0),
+  altriPagamentiCents: integer("altri_pagamenti_cents").notNull().default(0),
+  updatedAt: timestamp("updated_at").defaultNow().notNull(),
+}, (table) => [
+  uniqueIndex("UQ_dw_sales_org_bisuite_id").on(table.organizationId, table.bisuiteId),
+  index("IDX_dw_sales_org_date").on(table.organizationId, table.saleDate),
+  index("IDX_dw_sales_org_pos_date").on(table.organizationId, table.codicePos, table.saleDate),
+  index("IDX_dw_sales_org_rs_date").on(table.organizationId, table.ragioneSociale, table.saleDate),
+]);
+
+export const dwSaleItems = pgTable("dw_sale_items", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  saleId: varchar("sale_id").references(() => bisuiteSales.id, { onDelete: "cascade" }).notNull(),
+  organizationId: varchar("organization_id").references(() => organizations.id, { onDelete: "cascade" }).notNull(),
+  bisuiteId: integer("bisuite_id").notNull(),
+  itemIndex: integer("item_index").notNull(),
+  saleDate: date("sale_date"),
+  dataVendita: timestamp("data_vendita"),
+  codicePos: varchar("codice_pos").notNull().default(""),
+  nomeNegozio: varchar("nome_negozio").notNull().default(""),
+  ragioneSociale: varchar("ragione_sociale").notNull().default(""),
+  nomeAddetto: varchar("nome_addetto").notNull().default(""),
+  nomeCliente: varchar("nome_cliente").notNull().default(""),
+  stato: varchar("stato").notNull().default(""),
+  isAnnullata: boolean("is_annullata").notNull().default(false),
+  codiceArticolo: varchar("codice_articolo").notNull().default(""),
+  categoria: varchar("categoria").notNull().default(""),
+  tipologia: varchar("tipologia").notNull().default(""),
+  descrizione: text("descrizione").notNull().default(""),
+  tipo: varchar("tipo").notNull().default(""),
+  isFiscale: boolean("is_fiscale").notNull().default(false),
+  fiscalCategory: varchar("fiscal_category").notNull().default("fuori_scontrino"),
+  naturaCode: varchar("natura_code"),
+  aliquota: doublePrecision("aliquota").notNull().default(0),
+  aliquotaCalcolata: doublePrecision("aliquota_calcolata").notNull().default(0),
+  imponibileCents: integer("imponibile_cents").notNull().default(0),
+  impostaCents: integer("imposta_cents").notNull().default(0),
+  lordoCents: integer("lordo_cents").notNull().default(0),
+  finanziatoCents: integer("finanziato_cents").notNull().default(0),
+  varCents: integer("var_cents").notNull().default(0),
+  iccid: varchar("iccid"),
+}, (table) => [
+  uniqueIndex("UQ_dw_sale_items_sale_idx").on(table.saleId, table.itemIndex),
+  index("IDX_dw_sale_items_org_date").on(table.organizationId, table.saleDate),
+  index("IDX_dw_sale_items_org_fiscal_date").on(table.organizationId, table.isFiscale, table.saleDate),
+  index("IDX_dw_sale_items_org_cat_date").on(table.organizationId, table.categoria, table.saleDate),
+]);
+
+export const dwDailySummary = pgTable("dw_daily_summary", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  organizationId: varchar("organization_id").references(() => organizations.id, { onDelete: "cascade" }).notNull(),
+  saleDate: date("sale_date").notNull(),
+  codicePos: varchar("codice_pos").notNull().default(""),
+  nomeNegozio: varchar("nome_negozio").notNull().default(""),
+  ragioneSociale: varchar("ragione_sociale").notNull().default(""),
+  salesCount: integer("sales_count").notNull().default(0),
+  totaleCents: integer("totale_cents").notNull().default(0),
+  contantiCents: integer("contanti_cents").notNull().default(0),
+  posCents: integer("pos_cents").notNull().default(0),
+  finanziatoCents: integer("finanziato_cents").notNull().default(0),
+  varCents: integer("var_cents").notNull().default(0),
+  nonScontrinatoCents: integer("non_scontrinato_cents").notNull().default(0),
+  nonScontrinatoPosCents: integer("non_scontrinato_pos_cents").notNull().default(0),
+  bonificiCents: integer("bonifici_cents").notNull().default(0),
+  assegniCents: integer("assegni_cents").notNull().default(0),
+  buoniCents: integer("buoni_cents").notNull().default(0),
+  couponCents: integer("coupon_cents").notNull().default(0),
+  altriPagamentiCents: integer("altri_pagamenti_cents").notNull().default(0),
+  contantiCount: integer("contanti_count").notNull().default(0),
+  posCount: integer("pos_count").notNull().default(0),
+  finanziatoCount: integer("finanziato_count").notNull().default(0),
+  varCount: integer("var_count").notNull().default(0),
+  nonScontrinatoCount: integer("non_scontrinato_count").notNull().default(0),
+  nonScontrinatoPosCount: integer("non_scontrinato_pos_count").notNull().default(0),
+  bonificiCount: integer("bonifici_count").notNull().default(0),
+  assegniCount: integer("assegni_count").notNull().default(0),
+  buoniCount: integer("buoni_count").notNull().default(0),
+  couponCount: integer("coupon_count").notNull().default(0),
+  altriPagamentiCount: integer("altri_pagamenti_count").notNull().default(0),
+  ivaPezziCount: integer("iva_pezzi_count").notNull().default(0),
+  ivaImponibileCents: integer("iva_imponibile_cents").notNull().default(0),
+  ivaImpostaCents: integer("iva_imposta_cents").notNull().default(0),
+  ivaLordoCents: integer("iva_lordo_cents").notNull().default(0),
+  updatedAt: timestamp("updated_at").defaultNow().notNull(),
+}, (table) => [
+  uniqueIndex("UQ_dw_daily_summary_key").on(
+    table.organizationId,
+    table.saleDate,
+    table.codicePos,
+    table.nomeNegozio,
+    table.ragioneSociale,
+  ),
+  index("IDX_dw_daily_summary_org_date").on(table.organizationId, table.saleDate),
+]);
+
+export const bisuiteSyncMonths = pgTable("bisuite_sync_months", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  organizationId: varchar("organization_id").references(() => organizations.id, { onDelete: "cascade" }).notNull(),
+  yearMonth: varchar("year_month").notNull(),
+  status: varchar("status").notNull().default("open"),
+  salesCount: integer("sales_count").notNull().default(0),
+  lastSyncedAt: timestamp("last_synced_at").defaultNow().notNull(),
+  closedAt: timestamp("closed_at"),
+}, (table) => [
+  uniqueIndex("UQ_bisuite_sync_months_org_ym").on(table.organizationId, table.yearMonth),
+  index("IDX_bisuite_sync_months_org_status").on(table.organizationId, table.status),
+]);
+
+export type DwSale = typeof dwSales.$inferSelect;
+export type DwSaleItem = typeof dwSaleItems.$inferSelect;
+export type DwDailySummary = typeof dwDailySummary.$inferSelect;
+export type BisuiteSyncMonth = typeof bisuiteSyncMonths.$inferSelect;
 
 // === Customer Journey (Task #158) ===
 // Una journey per cliente (identificato da CF per i privati, P.IVA per le
