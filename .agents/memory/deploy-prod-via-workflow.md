@@ -33,6 +33,7 @@ timeout. Do NOT rely on a temporary workflow.
    harmless.
 1b. Don't forget `node scripts/precompress-dist.mjs` BEFORE the tar, or prod
    boot recompresses assets (~15s) instead of loading sidecars (94ms).
+3b. Proiezione Vendite: con lo stesso DATABASE_URL tunnelato, `npx tsx scripts/backfill-dw.ts --missing` prima dello swap e di nuovo dopo il restart (riaprire il tunnel). Deve chiudere con "verifica ok", o gli utenti pagano l'attesa alla prima apertura dello storico. Il primo passaggio completo (oltre 100k vendite) può superare il timeout di una chiamata bash: lancialo in background.
 4. Swap + restart: `ssh ... "cd /var/www/incentive-w3 && rm -rf dist_old && mv dist dist_old && mkdir dist && tar xzf /tmp/incentivew3-deploy.tgz -C dist && pm2 restart incentive-w3 --update-env"`.
 5. Verify: `curl -s -o /dev/null -w '%{http_code}' http://localhost:3001/mystoredesk/` on the VPS ⇒ 200 (root `/` ⇒ 302; old `/incentivew3/*` ⇒ 301 to `/mystoredesk/*`, both in Express and in Nginx). `pm2 list` must show ONLY incentive-w3 (id 15, era 13) restarted; NEVER touch easycashflows (id 9), protecta (id 12), easystripe (id 14).
 5b. Nginx: le location `/mystoredesk` devono avere `client_max_body_size 50M;`

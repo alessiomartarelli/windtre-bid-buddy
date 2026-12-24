@@ -48,6 +48,16 @@ Dettaglio operativo della produzione. La sintesi (VPS, path, PM2) resta in
   sidecar mancano (es. deploy manuale senza precompressione), il boot NON
   blocca: i file senza sidecar vengono compressi in background (warm-up
   asincrono) e il primo hit eventuale paga la compressione lazy.
+- **Proiezione Vendite (storico)**: dopo lo schema sync e prima dello swap
+  lo script lancia `scripts/backfill-dw.ts --missing` sul DB prod (via
+  tunnel), e lo ripete dopo il restart per le vendite scaricate nel
+  frattempo. Scrive solo le tabelle `dw_*`, non chiude mesi, e fallisce se
+  resta una vendita senza proiezione. Nel deploy manuale vanno eseguiti
+  entrambi i passaggi (`DATABASE_URL=<prod via tunnel> npx tsx
+  scripts/backfill-dw.ts --missing`). `--check` fa la sola verifica. Se un
+  rilascio cambia il contenuto della proiezione, serve invece la
+  ricostruzione completa (senza opzioni, che però marca chiusi i mesi
+  storici).
 - **Deploy manuale (fallback)**: `npm run build` →
   `node scripts/precompress-dist.mjs` →
   `tar czf /tmp/incentivew3-deploy.tgz -C dist public index.cjs` → scp →

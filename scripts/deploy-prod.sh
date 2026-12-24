@@ -19,9 +19,12 @@ set -euo pipefail
 #      any drift fails the deploy. This step is MANDATORY and has no
 #      skip flag (Task #404): skipping it is what caused the "vendite
 #      sparite" incident ("column does not exist" 500s in prod).
+#      Then prepare the Vendite projection (dw_*) for all historical sales
+#      (scripts/backfill-dw.ts --missing), so users never wait for it.
 #   6. Swap dist on the VPS and restart pm2 process named "incentive-w3"
 #      ONLY (we use the name, not the numeric id, because the id can
-#      change after a `pm2 delete`+`start`).
+#      change after a `pm2 delete`+`start`). Then run the projection step
+#      again for sales fetched meanwhile and fail if any sale is left out.
 #
 # The quality gate has two stages. Stage 1a runs the pure suites
 # (typecheck, cj-timeline, cj-validity-gettone-parity, cj-export,
@@ -158,9 +161,11 @@ DATABASE_URL="${TUNNELED_DB_URL}" npx drizzle-kit push
 echo "==> [5b/6] Verifying prod schema matches shared/schema.ts..."
 DATABASE_URL="${TUNNELED_DB_URL}" npx tsx scripts/verify-prod-schema.ts
 
-# Close tunnel
-kill ${TUNNEL_PID} 2>/dev/null || true
-trap - EXIT
+# Task #733: prepara la proiezione di Vendite per tutto lo storico PRIMA dello
+# swap (la versione vecchia resta online), così nessun utente aspetta alla
+# prima apertura. Scrive solo le tabelle dw_*; se fallisce, niente swap.
+echo "==> [5c/6] Preparing Vendite projection for historical sales..."
+DATABASE_URL="${TUNNELED_DB_URL}" npx tsx scripts/backfill-dw.ts --missing
 
 echo "==> [6/6] Swapping bundle and restarting pm2 ${PM2_NAME}..."
 ${SSH} "cd ${VPS_DIR} && rm -rf dist_old && mv dist dist_old && mkdir dist && tar xzf /tmp/incentivew3-deploy.tgz -C dist && pm2 restart ${PM2_NAME} --update-env"
@@ -180,3 +185,12 @@ if [[ "${NEW_CODE}" != "200" || "${OLD_CODE}" != "301" ]]; then
   exit 1
 fi
 echo "==> Health-check OK."
+
+# Secondo passaggio: le vendite scaricate dalla versione vecchia tra il primo
+# passaggio e il restart. Il tunnel è ancora quello dello step 5.
+echo "==> [6b/6] Catching up sales fetched during the release and verifying..."
+DATABASE_URL="${TUNNELED_DB_URL}" npx tsx scripts/backfill-dw.ts --missing
+
+# Close tunnel
+kill ${TUNNEL_PID} 2>/dev/null || true
+trap - EXIT

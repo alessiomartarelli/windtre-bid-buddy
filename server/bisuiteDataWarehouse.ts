@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, gte, gt, inArray, lte, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gte, gt, inArray, lte, sql, type SQL } from "drizzle-orm";
 import { db } from "./db";
 import {
   bisuiteSales,
@@ -472,25 +472,22 @@ export async function backfillDwForOrg(
 
 const rangeSyncQueue = new Map<string, Promise<unknown>>();
 
+/** Vendita `s` senza testata DW o, con `withDetails`, senza proiezione aggiornata. */
+function dwPendingCondition(withDetails?: boolean) {
+  return withDetails
+    ? sql`(NOT EXISTS (SELECT 1 FROM dw_sale_details x WHERE x.sale_id = s.id)
+           OR NOT EXISTS (SELECT 1 FROM dw_sales d WHERE d.id = s.id
+                          AND (s.fetched_at IS NULL OR d.updated_at >= s.fetched_at)))`
+    : sql`NOT EXISTS (SELECT 1 FROM dw_sales d WHERE d.id = s.id)`;
+}
+
 /**
- * Auto-riallineamento on-demand del range `[fromYMD..toYMD]`: sincronizza a
- * batch di 400 le vendite di `bisuite_sales` mancanti nel DW (es. subito dopo
- * il deploy, prima del backfill). Con `withDetails` rigenera anche quelle senza
- * proiezione leggera o più vecchie dell'ultimo fetch (sync DW fallito).
- * Le chiamate della stessa org sono serializzate per non riscrivere in
- * parallelo le stesse righe.
+ * Sincronizza a batch di 400 le vendite dell'org ancora da preparare,
+ * eventualmente ristrette da `scope`. Le chiamate della stessa org sono
+ * serializzate per non riscrivere in parallelo le stesse righe.
  */
-export async function ensureDwRangeSynced(
-  orgId: string,
-  fromYMD: string,
-  toYMD: string,
-  opts?: { withDetails?: boolean },
-): Promise<number> {
+function syncPendingDwSales(orgId: string, scope: SQL, withDetails?: boolean): Promise<number> {
   const run = async () => {
-    const stale = opts?.withDetails
-      ? sql`(NOT EXISTS (SELECT 1 FROM dw_sale_details x WHERE x.sale_id = s.id)
-             OR NOT EXISTS (SELECT 1 FROM dw_sales d WHERE d.id = s.id AND d.updated_at >= s.fetched_at))`
-      : sql`NOT EXISTS (SELECT 1 FROM dw_sales d WHERE d.id = s.id)`;
     const BATCH = 400;
     let lastId = "";
     let synced = 0;
@@ -499,10 +496,9 @@ export async function ensureDwRangeSynced(
         SELECT s.id
         FROM bisuite_sales s
         WHERE s.organization_id = ${orgId}
-          AND s.data_vendita >= ${fromYMD}::date
-          AND s.data_vendita < ${toYMD}::date + 1
+          AND ${scope}
           AND s.id > ${lastId}
-          AND ${stale}
+          AND ${dwPendingCondition(withDetails)}
         ORDER BY s.id ASC
         LIMIT ${BATCH}
       `);
@@ -519,6 +515,48 @@ export async function ensureDwRangeSynced(
   const next = (rangeSyncQueue.get(orgId) ?? Promise.resolve()).then(run, run);
   rangeSyncQueue.set(orgId, next);
   return next;
+}
+
+/**
+ * Auto-riallineamento on-demand del range `[fromYMD..toYMD]` (es. sync DW
+ * fallito). Con `withDetails` rigenera anche le vendite senza proiezione
+ * leggera o più vecchie dell'ultimo fetch.
+ */
+export async function ensureDwRangeSynced(
+  orgId: string,
+  fromYMD: string,
+  toYMD: string,
+  opts?: { withDetails?: boolean },
+): Promise<number> {
+  return syncPendingDwSales(
+    orgId,
+    sql`s.data_vendita >= ${fromYMD}::date AND s.data_vendita < ${toYMD}::date + 1`,
+    opts?.withDetails,
+  );
+}
+
+/**
+ * Prepara al rilascio tutto lo storico dell'org (anche vendite senza data):
+ * solo righe mancanti o vecchie, quindi ripetibile. A differenza di
+ * `backfillDwForOrg` non marca mai i mesi come chiusi.
+ */
+export async function prepareDwHistory(orgId: string): Promise<number> {
+  return syncPendingDwSales(orgId, sql`TRUE`, true);
+}
+
+/** Vendite ancora senza proiezione aggiornata, per organizzazione (sola lettura). */
+export async function countDwPendingSales(
+  orgId?: string,
+): Promise<Array<{ orgId: string; pending: number }>> {
+  const res = await db.execute(sql`
+    SELECT s.organization_id AS "orgId", count(*)::int AS pending
+    FROM bisuite_sales s
+    WHERE ${orgId ? sql`s.organization_id = ${orgId}` : sql`TRUE`}
+      AND ${dwPendingCondition(true)}
+    GROUP BY 1
+    ORDER BY 1
+  `);
+  return (res as unknown as { rows: Array<{ orgId: string; pending: number }> }).rows;
 }
 
 /**

@@ -22,6 +22,8 @@ import {
 import { classifyIvaArticolo, computeIncassoTotals, isArticoloFiscale } from "../shared/incassoUtils";
 import {
   backfillDwForOrg,
+  countDwPendingSales,
+  prepareDwHistory,
   getClosedSyncMonths,
   getDwCoverage,
   getDwDailySummary,
@@ -432,6 +434,34 @@ test("backfillDwForOrg populates historical data in small batches and closed mon
       italianTodayYMD: "2026-01-15",
     });
     assert.equal(partialStatus, "open");
+  } finally {
+    await deleteTempOrg(orgId);
+  }
+});
+
+test("prepareDwHistory fills missing and stale projections without closing months", async () => {
+  const orgId = await createTempOrg(uid("dw_prepare"));
+  try {
+    const base = { organizationId: orgId, stato: "COMPLETATA", totale: "10.00", rawData: { articoli: [] } };
+    const inserted = await db.insert(bisuiteSales).values([
+      { ...base, bisuiteId: 7101, dataVendita: new Date("2025-01-10T09:00:00.000Z") },
+      { ...base, bisuiteId: 7102, dataVendita: null },
+      { ...base, bisuiteId: 7103, dataVendita: new Date("2025-02-10T09:00:00.000Z"), fetchedAt: null },
+    ]).returning({ id: bisuiteSales.id });
+
+    assert.deepEqual(await countDwPendingSales(orgId), [{ orgId, pending: 3 }]);
+    assert.equal(await prepareDwHistory(orgId), 3);
+    assert.deepEqual(await countDwPendingSales(orgId), []);
+    assert.equal(await prepareDwHistory(orgId), 0);
+
+    // Riscaricata dopo la preparazione (versione vecchia ancora online).
+    await db.update(bisuiteSales)
+      .set({ fetchedAt: new Date(Date.now() + 60_000) })
+      .where(eq(bisuiteSales.id, inserted[0].id));
+    assert.deepEqual(await countDwPendingSales(orgId), [{ orgId, pending: 1 }]);
+    assert.equal(await prepareDwHistory(orgId), 1);
+
+    assert.equal((await getClosedSyncMonths(orgId)).size, 0);
   } finally {
     await deleteTempOrg(orgId);
   }
