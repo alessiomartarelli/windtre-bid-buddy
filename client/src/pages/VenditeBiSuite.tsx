@@ -192,7 +192,17 @@ interface PdvSummary {
 }
 
 /** pista → (nome categoria → { pezzi, iva }) */
-type CategorieByPista = Partial<Record<PistaCanvass, Record<string, { pezzi: number; iva: number; ricaricheFastweb: number }>>>;
+type CategoriaCanvassCounts = {
+  pezzi: number;
+  iva: number;
+  ricaricheFastweb: number;
+  netflix: number;
+  telefonoVar: number;
+  telefonoFinanziato: number;
+};
+type CategorieByPista = Partial<Record<PistaCanvass, Record<string, CategoriaCanvassCounts>>>;
+const emptyCategoriaCounts = (): CategoriaCanvassCounts =>
+  ({ pezzi: 0, iva: 0, ricaricheFastweb: 0, netflix: 0, telefonoVar: 0, telefonoFinanziato: 0 });
 type SalesSummaryCategory = "canvass" | "servizi" | "accessori" | "prodotti";
 const PISTA_ICONS: Record<PistaCanvass, React.ReactNode> = {
   mobile: <Smartphone className="h-3.5 w-3.5" />,
@@ -2646,7 +2656,7 @@ function CanvassCategorieDettaglio({
   testIdPrefix: string;
   showTotals?: boolean;
 }) {
-  const piste = (Object.entries(categorieByPista) as [PistaCanvass, Record<string, { pezzi: number; iva: number; ricaricheFastweb: number }>][])
+  const piste = (Object.entries(categorieByPista) as [PistaCanvass, Record<string, CategoriaCanvassCounts>][])
     .filter(([, cats]) => Object.keys(cats).length > 0)
     .sort(([, a], [, b]) => {
        const tot = (c: Record<string, { pezzi: number }>) => Object.values(c).reduce((s, x) => s + x.pezzi, 0);
@@ -2667,6 +2677,11 @@ function CanvassCategorieDettaglio({
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-x-4 gap-y-2">
         {piste.map(([pista, cats]) => {
           const iva = ivaByPista[pista] || 0;
+          const somma = (key: "netflix" | "telefonoVar" | "telefonoFinanziato") =>
+            Object.values(cats).reduce((s, x) => s + x[key], 0);
+          const netflix = somma("netflix");
+          const telefonoVar = somma("telefonoVar");
+          const telefonoFinanziato = somma("telefonoFinanziato");
           return (
             <div key={pista} className="min-w-0">
                <div className="flex items-center gap-1.5 text-sm font-semibold mb-1">
@@ -2726,6 +2741,23 @@ function CanvassCategorieDettaglio({
                       </span>
                     </div>
                   ))}
+                {netflix > 0 && (
+                  <div className="flex items-center justify-between gap-2 text-sm min-h-7" data-testid={`${testIdPrefix}-netflix-${pista}`}>
+                    <span className="min-w-0 text-muted-foreground">di cui Netflix</span>
+                    <span className="flex shrink-0 items-center whitespace-nowrap font-semibold tabular-nums">
+                      <span className="min-w-8 text-right sm:min-w-0">{netflix}</span>
+                      {hasAnyIva && <span className="ml-1 min-w-[3.75rem] sm:ml-0 sm:min-w-0" aria-hidden="true" />}
+                    </span>
+                  </div>
+                )}
+                {(telefonoVar > 0 || telefonoFinanziato > 0) && (
+                  <div className="flex flex-wrap items-center justify-between gap-x-2 border-t pt-1 text-sm min-h-7" data-testid={`${testIdPrefix}-telefoni-${pista}`}>
+                    <span className="text-muted-foreground">Con telefono</span>
+                    <span className="whitespace-nowrap font-semibold tabular-nums">
+                      VAR {telefonoVar} · Finanziato {telefonoFinanziato}
+                    </span>
+                  </div>
+                )}
               </div>
             </div>
           );
@@ -3191,6 +3223,9 @@ function accumulaCategoriaCanvass(
     descrizione: string;
     upsellingSignals?: Array<{ key: string; label: string }>;
     fastwebRecharge?: boolean;
+    netflix?: boolean;
+    telefonoVar?: boolean;
+    telefonoFinanziato?: boolean;
   },
   labelMode: "category" | "windtre-report" | "vf" = "category",
   volume = 1,
@@ -3200,7 +3235,7 @@ function accumulaCategoriaCanvass(
     if (!target.cb) target.cb = {};
     const perPista = target.cb;
     for (const signal of art.upsellingSignals) {
-      if (!perPista[signal.label]) perPista[signal.label] = { pezzi: 0, iva: 0, ricaricheFastweb: 0 };
+      if (!perPista[signal.label]) perPista[signal.label] = emptyCategoriaCounts();
       perPista[signal.label].pezzi += 1;
     }
     return;
@@ -3210,8 +3245,11 @@ function accumulaCategoriaCanvass(
   const nome = canvassDetailLabel(art, labelMode);
   if (!target[art.pista]) target[art.pista] = {};
   const perPista = target[art.pista]!;
-  if (!perPista[nome]) perPista[nome] = { pezzi: 0, iva: 0, ricaricheFastweb: 0 };
+  if (!perPista[nome]) perPista[nome] = emptyCategoriaCounts();
   perPista[nome].pezzi += volume;
   if (art.fastwebRecharge) perPista[nome].ricaricheFastweb += volume;
   if (iva) perPista[nome].iva += volume;
+  if (art.netflix) perPista[nome].netflix += volume;
+  if (art.telefonoVar) perPista[nome].telefonoVar += volume;
+  if (art.telefonoFinanziato) perPista[nome].telefonoFinanziato += volume;
 }

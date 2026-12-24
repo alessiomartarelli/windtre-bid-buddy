@@ -623,6 +623,29 @@ export interface ClassifiedArticle {
   /** Componenti commerciali che generano i volumi Upselling VF. Le etichette
    * descrivono il servizio venduto, non l'offerta base Mobile/Fisso. */
   upsellingSignals?: VfUpsellingSignal[];
+  /** Solo pista Fisso: risposta SI alla domanda NETFLIX. */
+  netflix?: boolean;
+  /** Solo pista Mobile: SIM venduta con telefono incluso VAR / finanziato. */
+  telefonoVar?: boolean;
+  telefonoFinanziato?: boolean;
+}
+
+/** Informazioni "di cui" del Dettaglio Canvass, lette dalle risposte BiSuite. */
+export function canvassAnswerFlags(
+  pista: PistaCanvass | undefined,
+  domande: Array<{ domanda?: string; domandaTesto?: string; risposta?: string }> | undefined,
+): Pick<ClassifiedArticle, 'netflix' | 'telefonoVar' | 'telefonoFinanziato'> {
+  if (pista !== 'fisso' && pista !== 'mobile') return {};
+  const yes = (domande ?? [])
+    .filter((d) => String(d.risposta ?? '').trim().toUpperCase() === 'SI')
+    .map((d) => String(d.domandaTesto ?? d.domanda ?? '').trim().toUpperCase());
+  if (pista === 'fisso') return { netflix: yes.includes('NETFLIX') || undefined };
+  return {
+    telefonoVar: yes.some((q) => q.startsWith('TELEFONO INCLUSO VAR')) || undefined,
+    telefonoFinanziato: yes.some((q) =>
+      /^TELEFONO INCLUSO (COMPASS|FINDOMESTIC|MULTI FINANZIAMENTO)|^TNP (COMPASS\/SMARTPHONE EASY|BUSINESS FINANZIAMENTO COMPASS)/.test(q),
+    ) || undefined,
+  };
 }
 
 export interface SaleClassification {
@@ -837,6 +860,7 @@ export function classifySaleArticles(
         couponCaring: coupon || undefined,
         impiantoOk: impianto || undefined,
         upsellingSignals: upsellingSignals.length > 0 ? upsellingSignals : undefined,
+        ...canvassAnswerFlags(pista, art.dettaglio?.domandeRisposte),
         prezzo,
         importoImponibile,
         importoScontrino,

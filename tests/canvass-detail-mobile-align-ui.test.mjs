@@ -40,13 +40,19 @@ const artUntied = {
   categoria: { nome: 'UNTIED' },
   tipologia: { nome: 'SIM' },
   descrizione: 'WINDTRE UNTIED CONSUMER',
-  dettaglio: { prezzo: '5.00' },
+  dettaglio: {
+    prezzo: '5.00',
+    domandeRisposte: [
+      { domandaTesto: 'TELEFONO INCLUSO VAR - CODICE FISCALE', risposta: 'SI' },
+      { domandaTesto: 'TELEFONO INCLUSO COMPASS', risposta: 'NO' },
+    ],
+  },
 }; // mobile, non IVA → riga con slot IVA riservato ma vuoto
 const artFissoIva = {
   categoria: { nome: 'ADSL/FIBRA/FWA IVA' },
   tipologia: { nome: 'FISSO' },
   descrizione: 'SUPER FIBRA PARTITA IVA',
-  dettaglio: { prezzo: '20.00' },
+  dettaglio: { prezzo: '20.00', domandeRisposte: [{ domandaTesto: 'NETFLIX', risposta: 'SI' }] },
 }; // fisso, pezzo IVA
 const artEnergiaConsumer = {
   categoria: { nome: 'ENERGIA W3' },
@@ -95,6 +101,11 @@ const flat = (s) => s.replace(/\s+/g, '');
 async function assertDetailAligned(page, prefix, label) {
   const container = page.getByTestId(`${prefix}-categorie-canvass`);
   await container.waitFor({ state: 'visible', timeout: 15000 });
+
+  const netflix = page.getByTestId(`${prefix}-netflix-fisso`);
+  assert.equal(flat(await netflix.innerText()), 'dicuiNetflix1', `${label}: di cui Netflix`);
+  const telefoni = page.getByTestId(`${prefix}-telefoni-mobile`);
+  assert.equal(flat(await telefoni.innerText()), 'ContelefonoVAR11·Finanziato0', `${label}: riga telefoni`);
 
   // ── Conteggi incolonnati alla stessa estremità (anche fra piste diverse,
   //    che a 375px sono in un'unica colonna) ──
