@@ -118,6 +118,71 @@ function extractArticleIccid(art: ArticoloRaw | null | undefined): string | null
   return trimmed.length > 0 ? trimmed : null;
 }
 
+type Obj = Record<string, unknown>;
+
+const isObj = (v: unknown): v is Obj => !!v && typeof v === "object" && !Array.isArray(v);
+
+/** Copia solo le chiavi presenti, senza convertire i valori. */
+function pick(src: unknown, keys: readonly string[]): Obj | undefined {
+  if (!isObj(src)) return undefined;
+  const out: Obj = {};
+  for (const k of keys) if (src[k] !== undefined) out[k] = src[k];
+  return out;
+}
+
+const ATTIVITA_KEYS = ["codiceOperatoreWind", "nominativo"] as const;
+
+/**
+ * Proiezione di `raw_data` usata dall'elenco Vendite BiSuite: stessa forma del
+ * grezzo (così classificazione, incassi, viste PDV ed export restano identici),
+ * ma senza i campi che servono solo al dettaglio del singolo scontrino.
+ * Se l'elenco inizia a leggere un nuovo campo, va aggiunto qui (e le righe
+ * esistenti di `dw_sale_details` vanno rigenerate).
+ */
+export function buildDwSaleDetail(rawData: unknown): Obj {
+  if (!isObj(rawData)) return {};
+  const out: Obj = pick(rawData, ["id", "codiceEsterno", "pagamento"]) ?? {};
+  if (Array.isArray(rawData.articoli)) {
+    out.articoli = rawData.articoli.map((art: unknown) => {
+      const src: Obj = isObj(art) ? art : {};
+      const a: Obj = pick(src, ["codice", "descrizione"]) ?? {};
+      const categoria = pick(src.categoria, ["nome"]);
+      const tipologia = pick(src.tipologia, ["nome"]);
+      if (categoria) a.categoria = categoria;
+      if (tipologia) a.tipologia = tipologia;
+      const det = pick(src.dettaglio, [
+        "prezzo",
+        "importoImponibile",
+        "importoScontrino",
+        "importoFinanziato",
+        "importoCredito",
+        "scontrino",
+        "finanziatore",
+        "tipologiaVendita",
+      ]);
+      if (det) {
+        const qas = (src.dettaglio as Obj).domandeRisposte;
+        if (Array.isArray(qas) && qas.length > 0) {
+          det.domandeRisposte = qas.map((q: unknown) => pick(q, ["domanda", "domandaTesto", "risposta"]) ?? {});
+        }
+        a.dettaglio = det;
+      }
+      return a;
+    });
+  }
+  const cliente = pick(rawData.cliente, ["codiceFiscale", "piva", "nominativo"]);
+  if (cliente) out.cliente = cliente;
+  const attivita = pick(rawData.attivita, ATTIVITA_KEYS);
+  if (attivita) out.attivita = attivita;
+  const destinazione = pick(rawData.attivitaDestinazione, ATTIVITA_KEYS);
+  if (destinazione) out.attivitaDestinazione = destinazione;
+  const attAddetto = isObj(rawData.addetto) ? rawData.addetto.attivita : undefined;
+  if (Array.isArray(attAddetto) && attAddetto.length > 0) {
+    out.addetto = { attivita: [pick(attAddetto[0], ATTIVITA_KEYS) ?? {}] };
+  }
+  return out;
+}
+
 /**
  * Trasforma una riga `bisuite_sales` (con `rawData` JSONB) nella riga piatta
  * `dw_sales` + l'array delle righe articolo `dw_sale_items`, usando esattamente

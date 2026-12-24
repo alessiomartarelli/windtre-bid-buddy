@@ -29,7 +29,7 @@ import { cdgStorage } from "./cdgStorage";
 import { computePlafondSaldi } from "./plafondRicariche";
 import { toItalianWallTime, runBisuiteFetchForOrg, formatFailedMonths } from "./bisuiteFetch";
 import { BisuiteFetchCoordinator } from "./bisuiteFetchCoordinator";
-import { backfillDwForOrg, getDwCoverage } from "./bisuiteDataWarehouse";
+import { backfillDwForOrg, getDwCoverage, listDwSalesForVendite } from "./bisuiteDataWarehouse";
 import { queryPrimaNotaFromDw, queryPrimaNotaIvaExportFromDw } from "./primaNotaDw";
 import {
   extractRechargeSales,
@@ -4160,6 +4160,83 @@ export async function registerRoutes(
     }
   });
 
+  // Anagrafica PDV per la vista Destinazione (Task #462), dai periodi richiesti.
+  const buildPdvDirectory = async (
+    orgId: string,
+    pdvView: string,
+    months: Array<{ year: number; month: number }>,
+  ) => {
+    if (pdvView !== "destinazione") return {};
+    const directory = new Map<string, { nomeNegozio: string; ragioneSociale: string }>();
+    const addList = (list: unknown) => {
+      if (!Array.isArray(list)) return;
+      for (const raw of list) {
+        if (!raw || typeof raw !== "object") continue;
+        const pdv = raw as { codicePos?: unknown; nome?: unknown; ragioneSociale?: unknown };
+        const codicePos = typeof pdv.codicePos === "string" ? pdv.codicePos.trim() : "";
+        if (!codicePos) continue;
+        directory.set(codicePos, {
+          nomeNegozio: typeof pdv.nome === "string" && pdv.nome.trim() ? pdv.nome.trim() : codicePos,
+          ragioneSociale: typeof pdv.ragioneSociale === "string" ? pdv.ragioneSociale.trim() : "",
+        });
+      }
+    };
+
+    const orgConfig = await storage.getOrgConfig(orgId);
+    addList((orgConfig?.config as { puntiVendita?: unknown } | null | undefined)?.puntiVendita);
+    for (const period of months) {
+      const cfg = await storage.getGaraConfig(orgId, period.month, period.year);
+      addList((cfg?.config as { pdvList?: unknown } | null | undefined)?.pdvList);
+    }
+    return Object.fromEntries(directory);
+  };
+
+  const monthsBetween = (fromYMD: string, toYMD: string) => {
+    const periods: Array<{ year: number; month: number }> = [];
+    const cursor = new Date(`${fromYMD.slice(0, 7)}-01T00:00:00Z`);
+    const stop = new Date(`${toYMD.slice(0, 7)}-01T00:00:00Z`);
+    while (cursor <= stop && periods.length < 120) {
+      periods.push({ year: cursor.getUTCFullYear(), month: cursor.getUTCMonth() + 1 });
+      cursor.setUTCMonth(cursor.getUTCMonth() + 1);
+    }
+    return periods;
+  };
+
+  // Elenco leggero della pagina Vendite BiSuite (Task #729): Data Warehouse,
+  // senza `raw_data`. Il grezzo completo si legge da /api/bisuite-sales/:id.
+  app.get("/api/bisuite-dw/sales", isAuthenticated, requireModule("vendite_bisuite"), async (req: any, res) => {
+    try {
+      const profile = await storage.getProfile(req.session.userId);
+      if (!profile?.organizationId) return res.status(403).json({ error: "Accesso non autorizzato" });
+      const orgId = (req.query.organization_id as string) || profile.organizationId;
+      if (profile.role !== "super_admin" && orgId !== profile.organizationId) {
+        return res.status(403).json({ error: "Non puoi accedere ai dati di un'altra organizzazione" });
+      }
+      const fromYMD = toItalianYMD(req.query.from as string | undefined);
+      const toYMD = toItalianYMD(req.query.to as string | undefined);
+      if (!fromYMD || !toYMD) {
+        return res.status(400).json({ error: "Parametri from/to non validi (atteso YYYY-MM-DD)" });
+      }
+      const { normalizePdvView } = await import("../shared/pdvView");
+      const pdvView = normalizePdvView(req.query.pdvView);
+      // Stesso contratto di /api/bisuite-sales: l'operatore vede solo i propri addetti.
+      const addetti = profile.role === "operatore"
+        ? (profile.bisuiteAddetti ?? []).map((a) => a.toLowerCase().trim()).filter(Boolean)
+        : null;
+      const resolveRs = await cdgStorage.getRsResolver(orgId);
+      const rows = await listDwSalesForVendite(orgId, fromYMD, toYMD, {
+        includeAnnullate: req.query.includeAnnullate === "true",
+        addetti,
+      });
+      const sales = rows.map((s) => (s.ragioneSociale ? { ...s, ragioneSociale: resolveRs(s.ragioneSociale) } : s));
+      const pdvDirectory = await buildPdvDirectory(orgId, pdvView, monthsBetween(fromYMD, toYMD));
+      res.json({ sales, count: sales.length, pdvDirectory });
+    } catch (error: unknown) {
+      console.error("DW sales list error:", error);
+      res.status(500).json({ error: "Errore nel recupero vendite" });
+    }
+  });
+
   app.get("/api/bisuite-sales", isAuthenticated, requireModule(["vendite_bisuite", "amministrazione", "gara_dashboard"]), async (req: any, res) => {
     try {
       const userId = req.session.userId;
@@ -4182,32 +4259,6 @@ export async function registerRoutes(
       const includeAnnullate = req.query.includeAnnullate === "true";
       const { normalizePdvView, resolveSalePdvForView } = await import("../shared/pdvView");
       const pdvView = normalizePdvView(req.query.pdvView);
-
-      const buildPdvDirectory = async (months: Array<{ year: number; month: number }>) => {
-        if (pdvView !== "destinazione") return {};
-        const directory = new Map<string, { nomeNegozio: string; ragioneSociale: string }>();
-        const addList = (list: unknown) => {
-          if (!Array.isArray(list)) return;
-          for (const raw of list) {
-            if (!raw || typeof raw !== "object") continue;
-            const pdv = raw as { codicePos?: unknown; nome?: unknown; ragioneSociale?: unknown };
-            const codicePos = typeof pdv.codicePos === "string" ? pdv.codicePos.trim() : "";
-            if (!codicePos) continue;
-            directory.set(codicePos, {
-              nomeNegozio: typeof pdv.nome === "string" && pdv.nome.trim() ? pdv.nome.trim() : codicePos,
-              ragioneSociale: typeof pdv.ragioneSociale === "string" ? pdv.ragioneSociale.trim() : "",
-            });
-          }
-        };
-
-        const orgConfig = await storage.getOrgConfig(orgId);
-        addList((orgConfig?.config as { puntiVendita?: unknown } | null | undefined)?.puntiVendita);
-        for (const period of months) {
-          const cfg = await storage.getGaraConfig(orgId, period.month, period.year);
-          addList((cfg?.config as { pdvList?: unknown } | null | undefined)?.pdvList);
-        }
-        return Object.fromEntries(directory);
-      };
 
       // Filtro per-operatore (Task #158): l'operatore vede solo le vendite il
       // cui addetto rientra nei nominativi BiSuite a lui associati
@@ -4234,7 +4285,7 @@ export async function registerRoutes(
       const monthParam = req.query.month ? parseInt(req.query.month as string, 10) : NaN;
       if (Number.isFinite(yearParam) && Number.isFinite(monthParam) && monthParam >= 1 && monthParam <= 12) {
         const sales = canonRs(applyOperatorFilter(await storage.getBisuiteSalesByItalianMonth(orgId, yearParam, monthParam, includeAnnullate)));
-        const pdvDirectory = await buildPdvDirectory([{ year: yearParam, month: monthParam }]);
+        const pdvDirectory = await buildPdvDirectory(orgId, pdvView, [{ year: yearParam, month: monthParam }]);
         return res.json({ sales, count: sales.length, pdvDirectory });
       }
 
@@ -4243,15 +4294,8 @@ export async function registerRoutes(
       if (!fromYMD || !toYMD) {
         return res.status(400).json({ error: "Parametri from/to non validi (atteso YYYY-MM-DD)" });
       }
-      const periods: Array<{ year: number; month: number }> = [];
-      const cursor = new Date(`${fromYMD.slice(0, 7)}-01T00:00:00Z`);
-      const stop = new Date(`${toYMD.slice(0, 7)}-01T00:00:00Z`);
-      while (cursor <= stop && periods.length < 120) {
-        periods.push({ year: cursor.getUTCFullYear(), month: cursor.getUTCMonth() + 1 });
-        cursor.setUTCMonth(cursor.getUTCMonth() + 1);
-      }
       const sales = canonRs(applyOperatorFilter(await storage.getBisuiteSalesByItalianDateRange(orgId, fromYMD, toYMD, includeAnnullate)));
-      const pdvDirectory = await buildPdvDirectory(periods);
+      const pdvDirectory = await buildPdvDirectory(orgId, pdvView, monthsBetween(fromYMD, toYMD));
       res.json({ sales, count: sales.length, pdvDirectory });
     } catch (error: unknown) {
       console.error("BiSuite sales read error:", error);

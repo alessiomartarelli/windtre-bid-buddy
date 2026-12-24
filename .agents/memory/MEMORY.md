@@ -92,3 +92,4 @@
 - [DRMS Extra P.IVA](drms-extra-piva-identity.md) — la gara Extra P.IVA è identificata da NOME_GARA = Gara PIVA Franchising; non dedurla dalla fonia.
 - [Negozi nella riga cliente CJ](cj-export-client-context.md) — negli export Excel e PDF il negozio va nella riga cliente principale, non soltanto nei filtri o in sezioni separate.
 - [Filtri articoli CJ](cj-product-filter-semantics.md) — multiselect nelle Schede: campi sullo stesso articolo; selezionano clienti senza troncare journey/KPI; etichetta = descrizione BiSuite.
+- [Proiezione leggera Vendite](vendite-light-projection.md) — campo raw nuovo nell'elenco/export va aggiunto alla proiezione DW e le righe rigenerate, o risulta vuoto in silenzio.

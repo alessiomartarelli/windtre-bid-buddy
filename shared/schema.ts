@@ -261,6 +261,15 @@ export const dwSaleItems = pgTable("dw_sale_items", {
   index("IDX_dw_sale_items_org_cat_date").on(table.organizationId, table.categoria, table.saleDate),
 ]);
 
+// Proiezione leggera di `raw_data` (Task #729): solo i campi che l'elenco di
+// Vendite BiSuite usa per classificare, filtrare ed esportare. Tabella separata
+// così le query Prima Nota su `dw_sales` non la trascinano con sé.
+export const dwSaleDetails = pgTable("dw_sale_details", {
+  saleId: varchar("sale_id").primaryKey().references(() => bisuiteSales.id, { onDelete: "cascade" }),
+  organizationId: varchar("organization_id").references(() => organizations.id, { onDelete: "cascade" }).notNull(),
+  dettaglio: jsonb("dettaglio").notNull(),
+});
+
 export const dwDailySummary = pgTable("dw_daily_summary", {
   id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
   organizationId: varchar("organization_id").references(() => organizations.id, { onDelete: "cascade" }).notNull(),

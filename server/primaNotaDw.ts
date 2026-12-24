@@ -1,7 +1,6 @@
 import { and, asc, eq, gte, inArray, lte, sql } from "drizzle-orm";
 import { db } from "./db";
 import {
-  bisuiteSales,
   dwDailySummary,
   dwSaleItems,
   dwSales,
@@ -15,8 +14,8 @@ import {
 import { normalizeRsName } from "@shared/ragioneSociale";
 import { fromCents } from "@shared/bisuiteDataWarehouse";
 import {
+  ensureDwRangeSynced,
   getClosedSyncMonths,
-  syncDwForSales,
 } from "./bisuiteDataWarehouse";
 import { buildMonthlyChunks } from "./bisuiteFetch";
 import { cdgStorage } from "./cdgStorage";
@@ -201,57 +200,6 @@ function mergeRiepiloghi(list: PrimaNotaIvaRiepilogo[]): PrimaNotaIvaRiepilogo {
     daVerificare,
     fuoriScontrino,
   };
-}
-
-/**
- * Auto-riallineamento on-demand del range `[fromYMD..toYMD]`:
- * se esistono vendite in `bisuite_sales` non ancora presenti in `dw_sales`
- * (es. subito dopo deploy prima del backfill o righe inserite direttamente in SQL),
- * le sincronizza a batch di 400 righe senza caricare l'intera tabella.
- */
-export async function ensureDwRangeSynced(
-  orgId: string,
-  fromYMD: string,
-  toYMD: string,
-): Promise<number> {
-  const probe = await db.execute(sql`
-    SELECT 1
-    FROM bisuite_sales s
-    WHERE s.organization_id = ${orgId}
-      AND s.data_vendita::date >= ${fromYMD}::date
-      AND s.data_vendita::date <= ${toYMD}::date
-      AND NOT EXISTS (SELECT 1 FROM dw_sales d WHERE d.id = s.id)
-    LIMIT 1
-  `);
-  const hasMissing = ((probe as unknown as { rows: unknown[] }).rows ?? []).length > 0;
-  if (!hasMissing) return 0;
-
-  let synced = 0;
-  const BATCH = 400;
-  while (true) {
-    const missingIdsRes = await db.execute(sql`
-      SELECT s.id
-      FROM bisuite_sales s
-      WHERE s.organization_id = ${orgId}
-        AND s.data_vendita::date >= ${fromYMD}::date
-        AND s.data_vendita::date <= ${toYMD}::date
-        AND NOT EXISTS (SELECT 1 FROM dw_sales d WHERE d.id = s.id)
-      ORDER BY s.id ASC
-      LIMIT ${BATCH}
-    `);
-    const ids = ((missingIdsRes as unknown as { rows: Array<{ id: string }> }).rows ?? []).map((r) => r.id);
-    if (ids.length === 0) break;
-
-    const batch = await db
-      .select()
-      .from(bisuiteSales)
-      .where(inArray(bisuiteSales.id, ids));
-    if (batch.length === 0) break;
-    await syncDwForSales(batch);
-    synced += batch.length;
-    if (ids.length < BATCH) break;
-  }
-  return synced;
 }
 
 function matchesPdvFilter(codicePos: string, filterPdvs: Set<string>): boolean {

@@ -490,8 +490,11 @@ export default function VenditeBiSuite() {
     };
   }, [orgId, credStatus?.configured, isTodayView]);
 
+  // Elenco leggero dal Data Warehouse: `rawData` è la proiezione ridotta, il
+  // grezzo completo si carica solo aprendo il dettaglio. Il prefisso della
+  // queryKey resta "/api/bisuite-sales" per le invalidazioni post-sync.
   const { data, isLoading } = useQuery<{ sales: BisuiteSale[]; count: number; pdvDirectory?: PdvViewDirectory }>({
-    queryKey: ["/api/bisuite-sales", orgId, fromDate, toDate, "includeAnnullate", pdvView],
+    queryKey: ["/api/bisuite-sales", "dw-list", orgId, fromDate, toDate, "includeAnnullate", pdvView],
     queryFn: async () => {
       const params = new URLSearchParams();
       if (orgId) params.set("organization_id", orgId);
@@ -501,13 +504,24 @@ export default function VenditeBiSuite() {
       // quindi disattiva il filtro server-side che le esclude di default.
       params.set("includeAnnullate", "true");
       if (pdvView !== "origine") params.set("pdvView", pdvView);
-      const res = await fetch(apiUrl(`/api/bisuite-sales?${params.toString()}`), {
+      const res = await fetch(apiUrl(`/api/bisuite-dw/sales?${params.toString()}`), {
         credentials: "include",
       });
       if (!res.ok) throw new Error("Errore nel caricamento vendite");
       return res.json();
     },
     enabled: !!orgId,
+  });
+
+  const selectedSaleId = selectedSale?.id;
+  const saleDetail = useQuery<BisuiteSale>({
+    queryKey: ["/api/bisuite-sales", "detail", selectedSaleId],
+    queryFn: async () => {
+      const res = await fetch(apiUrl(`/api/bisuite-sales/${selectedSaleId}`), { credentials: "include" });
+      if (!res.ok) throw new Error("Errore nel caricamento del dettaglio vendita");
+      return res.json();
+    },
+    enabled: !!selectedSaleId,
   });
 
   // Task #317 — listino canvass Vodafone/Fastweb: se l'org ha il brand VF il
@@ -2577,6 +2591,9 @@ export default function VenditeBiSuite() {
 
       <SaleDetailDialog
         sale={selectedSale}
+        fullRawData={saleDetail.data && saleDetail.data.id === selectedSaleId ? saleDetail.data.rawData ?? {} : undefined}
+        detailError={saleDetail.isError}
+        onRetryDetail={() => saleDetail.refetch()}
         classification={selectedSale ? saleClassifications.get(selectedSale.id) : undefined}
         canvassIndex={canvassIndex}
         isVfModel={isVfModel}
@@ -2760,6 +2777,9 @@ function SalePistaBadges({
 
 function SaleDetailDialog({
   sale,
+  fullRawData,
+  detailError,
+  onRetryDetail,
   classification,
   canvassIndex,
   isVfModel = false,
@@ -2768,6 +2788,10 @@ function SaleDetailDialog({
   onClose,
 }: {
   sale: BisuiteSale | null;
+  /** `raw_data` completo, caricato su richiesta. */
+  fullRawData?: any;
+  detailError: boolean;
+  onRetryDetail: () => void;
   classification?: SaleClassification;
   canvassIndex?: ReturnType<typeof buildCanvassIndex> | null;
   isVfModel?: boolean;
@@ -2777,14 +2801,17 @@ function SaleDetailDialog({
 }) {
   if (!sale) return null;
 
-  const raw = sale.rawData || {};
+  const raw = fullRawData || sale.rawData || {};
   // Task #462 — mostra sempre ENTRAMBE le attribuzioni quando disponibili,
   // così l'utente può verificare origine e destinazione della vendita.
   const pdvOrigine = extractPdvOrigine(raw);
   const pdvDestinazione = extractPdvDestinazione(raw);
-  const articoli = raw.articoli || [];
-  const pagamento = raw.pagamento || {};
-  const cliente = raw.cliente || {};
+  // Articoli, cliente e pagamento solo dal grezzo completo: la proiezione
+  // dell'elenco non ha marca, canone e contatti.
+  const detailReady = !!fullRawData;
+  const articoli = detailReady ? raw.articoli || [] : [];
+  const pagamento = detailReady ? raw.pagamento || {} : {};
+  const cliente = detailReady ? raw.cliente || {} : {};
 
   const formatCurrency = (val: string | number) => {
     const num = typeof val === "string" ? parseFloat(val) : val;
@@ -2856,6 +2883,21 @@ function SaleDetailDialog({
             <div className="flex flex-wrap gap-2">
               <SalePistaBadges classification={classification} pistaLabels={pistaLabels} hideLegacyIva={isVfModel} />
             </div>
+          )}
+
+          {!detailReady && (
+            detailError ? (
+              <div className="flex items-center gap-2 text-sm text-red-600" data-testid="sale-detail-error">
+                <AlertTriangle className="h-4 w-4 shrink-0" />
+                <span>Dettaglio non disponibile.</span>
+                <Button variant="outline" size="sm" onClick={onRetryDetail}>Riprova</Button>
+              </div>
+            ) : (
+              <div className="flex items-center gap-2 text-sm text-muted-foreground" data-testid="sale-detail-loading">
+                <Loader2 className="h-4 w-4 animate-spin" />
+                Caricamento dettaglio…
+              </div>
+            )
           )}
 
           {cliente.nominativo && (
@@ -3062,7 +3104,7 @@ function SaleDetailDialog({
           )}
 
           {pagamento && Object.keys(pagamento).filter(k => k !== "id").length > 0 && (() => {
-            const saleIncasso = computeIncassoTotals([sale]);
+            const saleIncasso = computeIncassoTotals([{ rawData: raw }]);
             const fmtC = (val: number) => {
               if (isNaN(val)) return "€ 0,00";
               return new Intl.NumberFormat("it-IT", { style: "currency", currency: "EUR", maximumFractionDigits: 2 }).format(val);

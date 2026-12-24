@@ -1,9 +1,10 @@
-import { and, asc, eq, gte, gt, inArray, lte, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gte, gt, inArray, lte, sql } from "drizzle-orm";
 import { db } from "./db";
 import {
   bisuiteSales,
   bisuiteSyncMonths,
   dwDailySummary,
+  dwSaleDetails,
   dwSaleItems,
   dwSales,
   type BisuiteSyncMonth,
@@ -12,7 +13,9 @@ import {
   type DwSaleItem,
 } from "@shared/schema";
 import {
+  buildDwSaleDetail,
   extractDwSaleAndItems,
+  fromCents,
   isMonthEligibleToClose,
   saleDateYmd,
   type DwSourceSale,
@@ -177,6 +180,7 @@ export async function syncDwForSales(
 
   const dwSalesRows: ExtractedDwSale[] = [];
   const dwItemsRows: ExtractedDwSaleItem[] = [];
+  const dwDetailRows: Array<typeof dwSaleDetails.$inferInsert> = [];
   const affectedDatesByOrg = new Map<string, Set<string>>();
 
   const addDate = (orgId: string, d: string | null) => {
@@ -192,6 +196,7 @@ export async function syncDwForSales(
   for (const s of sales) {
     const { dwSale, dwItems } = extractDwSaleAndItems(s);
     dwSalesRows.push(dwSale);
+    dwDetailRows.push({ saleId: s.id, organizationId: s.organizationId, dettaglio: buildDwSaleDetail(s.rawData) });
     for (const it of dwItems) dwItemsRows.push(it);
     addDate(dwSale.organizationId, dwSale.saleDate);
   }
@@ -251,6 +256,16 @@ export async function syncDwForSales(
             altriPagamentiCents: sql`excluded.altri_pagamenti_cents`,
             updatedAt: sql`now()`,
           },
+        });
+    }
+
+    for (let i = 0; i < dwDetailRows.length; i += SALE_BATCH) {
+      await tx
+        .insert(dwSaleDetails)
+        .values(dwDetailRows.slice(i, i + SALE_BATCH))
+        .onConflictDoUpdate({
+          target: dwSaleDetails.saleId,
+          set: { dettaglio: sql`excluded.dettaglio` },
         });
     }
 
@@ -453,6 +468,103 @@ export async function backfillDwForOrg(
     daysRebuilt,
     closedMonthsMarked,
   };
+}
+
+const rangeSyncQueue = new Map<string, Promise<unknown>>();
+
+/**
+ * Auto-riallineamento on-demand del range `[fromYMD..toYMD]`: sincronizza a
+ * batch di 400 le vendite di `bisuite_sales` mancanti nel DW (es. subito dopo
+ * il deploy, prima del backfill). Con `withDetails` rigenera anche quelle senza
+ * proiezione leggera o più vecchie dell'ultimo fetch (sync DW fallito).
+ * Le chiamate della stessa org sono serializzate per non riscrivere in
+ * parallelo le stesse righe.
+ */
+export async function ensureDwRangeSynced(
+  orgId: string,
+  fromYMD: string,
+  toYMD: string,
+  opts?: { withDetails?: boolean },
+): Promise<number> {
+  const run = async () => {
+    const stale = opts?.withDetails
+      ? sql`(NOT EXISTS (SELECT 1 FROM dw_sale_details x WHERE x.sale_id = s.id)
+             OR NOT EXISTS (SELECT 1 FROM dw_sales d WHERE d.id = s.id AND d.updated_at >= s.fetched_at))`
+      : sql`NOT EXISTS (SELECT 1 FROM dw_sales d WHERE d.id = s.id)`;
+    const BATCH = 400;
+    let lastId = "";
+    let synced = 0;
+    while (true) {
+      const res = await db.execute(sql`
+        SELECT s.id
+        FROM bisuite_sales s
+        WHERE s.organization_id = ${orgId}
+          AND s.data_vendita >= ${fromYMD}::date
+          AND s.data_vendita < ${toYMD}::date + 1
+          AND s.id > ${lastId}
+          AND ${stale}
+        ORDER BY s.id ASC
+        LIMIT ${BATCH}
+      `);
+      const ids = (res as unknown as { rows: Array<{ id: string }> }).rows.map((r) => r.id);
+      if (ids.length === 0) break;
+      lastId = ids[ids.length - 1];
+      const batch = await db.select().from(bisuiteSales).where(inArray(bisuiteSales.id, ids));
+      await syncDwForSales(batch);
+      synced += batch.length;
+      if (ids.length < BATCH) break;
+    }
+    return synced;
+  };
+  const next = (rangeSyncQueue.get(orgId) ?? Promise.resolve()).then(run, run);
+  rangeSyncQueue.set(orgId, next);
+  return next;
+}
+
+/**
+ * Elenco vendite per la pagina Vendite BiSuite: testata da `dw_sales` e
+ * proiezione leggera da `dw_sale_details`, mai `raw_data`. Di `bisuite_sales`
+ * legge solo le due colonne scalari non replicate nel DW.
+ * `addetti`: null = nessun filtro; lista vuota = nessuna vendita (operatore).
+ */
+export async function listDwSalesForVendite(
+  orgId: string,
+  fromYMD: string,
+  toYMD: string,
+  opts: { includeAnnullate: boolean; addetti: string[] | null },
+) {
+  if (opts.addetti && opts.addetti.length === 0) return [];
+  await ensureDwRangeSynced(orgId, fromYMD, toYMD, { withDetails: true });
+  const conds = [
+    eq(dwSales.organizationId, orgId),
+    gte(dwSales.saleDate, fromYMD),
+    lte(dwSales.saleDate, toYMD),
+  ];
+  if (!opts.includeAnnullate) conds.push(eq(dwSales.isAnnullata, false));
+  if (opts.addetti) conds.push(inArray(sql`lower(${dwSales.nomeAddetto})`, opts.addetti));
+  const rows = await db
+    .select({
+      id: dwSales.id,
+      organizationId: dwSales.organizationId,
+      bisuiteId: dwSales.bisuiteId,
+      dataVendita: dwSales.dataVendita,
+      codicePos: dwSales.codicePos,
+      nomeNegozio: dwSales.nomeNegozio,
+      ragioneSociale: dwSales.ragioneSociale,
+      nomeAddetto: dwSales.nomeAddetto,
+      nomeCliente: dwSales.nomeCliente,
+      totaleCents: dwSales.totaleCents,
+      stato: dwSales.stato,
+      categorieArticoli: bisuiteSales.categorieArticoli,
+      fetchedAt: bisuiteSales.fetchedAt,
+      rawData: dwSaleDetails.dettaglio,
+    })
+    .from(dwSales)
+    .innerJoin(bisuiteSales, eq(bisuiteSales.id, dwSales.id))
+    .innerJoin(dwSaleDetails, eq(dwSaleDetails.saleId, dwSales.id))
+    .where(and(...conds))
+    .orderBy(desc(dwSales.dataVendita), desc(dwSales.bisuiteId));
+  return rows.map(({ totaleCents, ...r }) => ({ ...r, totale: fromCents(totaleCents).toFixed(2) }));
 }
 
 /**
